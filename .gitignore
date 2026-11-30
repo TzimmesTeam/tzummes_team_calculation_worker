@@ -129,3 +129,113 @@ _ReSharper*/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# ============ Python ============
+# Байт-код
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C-расширения (уже есть *.so выше, но оставим для ясности)
+*.pyd
+
+# Пакеты / сборка
+.Python
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# PyInstaller
+*.manifest
+*.spec
+
+# Логи установки
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Тесты / покрытие
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+.pytest_cache/
+nosetests.xml
+cover/
+
+# Jupyter
+.ipynb_checkpoints
+
+# IPython
+profile_default/
+ipython_config.py
+
+# pyenv
+.python-version
+
+# pipenv / poetry / pdm
+Pipfile.lock
+poetry.lock
+pdm.lock
+.pdm.toml
+
+# PEP 582
+__pypackages__/
+
+# Виртуальные окружения
+.env
+.env.*
+.venv
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# mypy / pyre / pytype
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pyre/
+.pytype/
+
+# Cython
+cython_debug/
+
+# Spyder / Rope
+.spyderproject
+.spyproject
+.ropeproject
+
+# MkDocs
+/site
+
+# Celery
+celerybeat-schedule
+celerybeat.pid
+
+# Translations
+*.mo
+*.pot
+
+# Django
+local_settings.py
+db.sqlite3
+db.sqlite3-journal
