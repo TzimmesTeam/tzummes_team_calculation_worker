@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <iostream>
 #include <iomanip>
 #include <string>
 
@@ -35,6 +36,7 @@ namespace {
 
 } // namespace
 
+/*
 void write_ok(const std::filesystem::path& file,
     long long id,
     const std::vector<Flow>& flows) {
@@ -52,3 +54,21 @@ void write_ok(const std::filesystem::path& file,
     }
     out << "  ]\n}\n";
 }
+*/
+void write_ok(const std::filesystem::path& file,long long id,const std::vector<Flow>& flows) {
+    std::cout << std::fixed << std::setprecision(6);
+    std::cout << "{\n  \"deal_id\": " << id
+        << ",\n  \"status\": \"ok\",\n  \"flows\": [\n";
+
+    for (size_t i = 0; i < flows.size(); ++i) {
+        const Flow& f = flows[i];
+        std::cout << "    {\"date\": " << json_str(iso_date(f.date))
+            << ", \"type\": " << json_str(f.type) << ", \"amount\": " << f.amount
+            << ", \"balance_after\": " << f.balance_after
+            << ", \"days\": " << f.days << "}"
+            << (i + 1 < flows.size() ? "," : "") << "\n";
+    }
+
+    std::cout << "  ]\n}\n";
+}
+
