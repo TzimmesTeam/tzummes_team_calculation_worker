@@ -12,6 +12,9 @@ add_library(worker_lib
     src/rates.cpp
     src/json.cpp
     src/file_rate_source.cpp
+    src/io/output.cpp
+    src/parse/parse.cpp
+    src/core/util.cpp
 )
 target_include_directories(worker_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(worker_lib PUBLIC Threads::Threads)
