@@ -129,3 +129,38 @@ _ReSharper*/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Build artifacts
+build/
+out/
+*.exe
+*.pdb
+*.ilk
+*.obj
+*.o
+*.a
+*.lib
+*.dll
+*.so
+
+# IDE
+.vs/
+.vscode/
+*.suo
+*.user
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Go
+s3-nats-service/s3-nats-service.exe
+
+# C++ build
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+CPackConfig.cmake
+CPackSourceConfig.cmake
+CTestTestfile.cmake
