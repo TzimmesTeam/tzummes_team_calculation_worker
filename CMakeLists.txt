@@ -22,6 +22,8 @@ target_link_libraries(worker_lib PUBLIC Threads::Threads)
 add_executable(worker src/main.cpp)
 target_link_libraries(worker PRIVATE worker_lib)
 
+target_link_options(worker PRIVATE -static-libstdc++ -static-libgcc)
+
 if(WIN32 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     add_custom_command(TARGET worker POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:worker> ${CMAKE_CURRENT_SOURCE_DIR}/tests/

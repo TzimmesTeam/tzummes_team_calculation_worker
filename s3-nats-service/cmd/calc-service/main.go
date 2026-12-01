@@ -47,6 +47,7 @@ func main() {
 	}
 
 	log.Info("service started", "stream", cfg.Stream, "subject", cfg.ReqSubject)
+
 	for ctx.Err() == nil {
 		msg, err := jet.FetchOne(ctx, 10*time.Second)
 		if err != nil {
@@ -54,7 +55,10 @@ func main() {
 				break
 			}
 			log.Error("fetch", "err", err)
-			time.Sleep(time.Second)
+			if rerr := jet.Recreate(ctx); rerr != nil {
+				log.Error("recreate consumer", "err", rerr)
+			}
+			time.Sleep(2 * time.Second)
 			continue
 		}
 		if msg == nil {
@@ -62,5 +66,6 @@ func main() {
 		}
 		pipeline.Process(ctx, deps, msg)
 	}
+
 	log.Info("service stopped")
 }

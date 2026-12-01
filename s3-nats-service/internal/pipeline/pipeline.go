@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/TzimmesTeam/s3-nats-service/internal/contract"
 	"github.com/TzimmesTeam/s3-nats-service/internal/parquetio"
@@ -27,13 +28,21 @@ func Process(ctx context.Context, d *Deps, msg jetstream.Msg) {
 	log := d.Log
 	var task contract.Task
 	if err := json.Unmarshal(msg.Data(), &task); err != nil {
-		log.Error("bad task json; acking to drop", "err", err)
-		_ = msg.Ack()
+		log.Error("bad task json; dropping", "err", err)
+		_ = msg.Term()
+		return
+	}
+
+	log.Info("task received", "task_id", task.TaskID, "source_uri", task.SourceURI)
+
+	if task.SourceURI == "" {
+		log.Warn("message without source_uri; dropping", "task_id", task.TaskID)
+		_ = msg.Term()
 		return
 	}
 	if task.Stage != "" && task.Stage != "cashflow" {
-		log.Warn("unexpected stage; acking", "stage", task.Stage)
-		_ = msg.Ack()
+		log.Warn("unexpected stage; dropping", "stage", task.Stage)
+		_ = msg.Term()
 		return
 	}
 
@@ -42,7 +51,6 @@ func Process(ctx context.Context, d *Deps, msg jetstream.Msg) {
 		SnapshotID: task.SnapshotID, Stage: task.Stage, PortfolioID: task.PortfolioID,
 	}
 
-	// 1. deal_ids (опциональный фильтр)
 	var allow map[int64]bool
 	if task.DealIDsLink != "" {
 		idsData, err := d.S3.GetDownload(ctx, task.DealIDsLink, "")
@@ -57,7 +65,6 @@ func Process(ctx context.Context, d *Deps, msg jetstream.Msg) {
 		}
 	}
 
-	// 2. source parquet
 	srcData, err := d.S3.GetDownload(ctx, task.SourceURI, task.SourceVersionID)
 	if err != nil {
 		fail(ctx, d, msg, &res, log, "download source", err)
@@ -70,9 +77,9 @@ func Process(ctx context.Context, d *Deps, msg jetstream.Msg) {
 	}
 	res.DealsIn = len(deals)
 
+	outURI := strings.TrimRight(task.OutputPrefix, "/") + "/cashflows.ndjson"
+
 	if len(deals) == 0 {
-		// пустой результат — всё равно кладём пустой ndjson и ack
-		outURI := strings.TrimRight(task.OutputPrefix, "/") + "/cashflows.ndjson"
 		if err := d.S3.PutObject(ctx, outURI, []byte{}); err != nil {
 			fail(ctx, d, msg, &res, log, "put empty result", err)
 			return
@@ -83,21 +90,17 @@ func Process(ctx context.Context, d *Deps, msg jetstream.Msg) {
 		return
 	}
 
-	// 3. строки для воркера
 	lines := make([]string, 0, len(deals))
 	for _, dl := range deals {
 		lines = append(lines, dl.Line())
 	}
 
-	// 4. запуск воркера
 	ndjson, err := d.Worker.Run(ctx, lines)
 	if err != nil {
 		fail(ctx, d, msg, &res, log, "worker", err)
 		return
 	}
 
-	// 5. загрузка результата
-	outURI := strings.TrimRight(task.OutputPrefix, "/") + "/cashflows.ndjson"
 	if err := d.S3.PutObject(ctx, outURI, ndjson); err != nil {
 		fail(ctx, d, msg, &res, log, "upload result", err)
 		return
@@ -114,13 +117,13 @@ func fail(ctx context.Context, d *Deps, msg jetstream.Msg, res *contract.Result,
 	res.Status = "failed"
 	res.Error = fmt.Sprintf("%s: %v", step, err)
 	_ = d.Jet.PublishResult(ctx, res)
-	_ = msg.Nak() // вернётся в очередь → DLQ после MaxDeliver
+	_ = msg.NakWithDelay(5 * time.Second)
 }
 
 func publishAndAck(ctx context.Context, d *Deps, msg jetstream.Msg, res *contract.Result, log *slog.Logger) {
 	if err := d.Jet.PublishResult(ctx, res); err != nil {
 		log.Error("publish result failed; nak", "err", err)
-		_ = msg.Nak()
+		_ = msg.NakWithDelay(5 * time.Second)
 		return
 	}
 	_ = msg.Ack()

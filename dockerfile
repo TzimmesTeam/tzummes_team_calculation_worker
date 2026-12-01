@@ -44,7 +44,7 @@ WORKDIR /app
 
 COPY --from=cpp-build /build/build/worker  /app/worker
 COPY --from=go-build  /out/calc-service    /app/calc-service
-COPY key_rates.json /app/rates.json
+COPY tools/rates.json /app/rates.json
 
 RUN chmod +x /app/worker /app/calc-service && \
     chown -R appuser:appuser /app
