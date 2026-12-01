@@ -12,6 +12,9 @@ add_library(worker_lib
     src/rates.cpp
     src/json.cpp
     src/file_rate_source.cpp
+    src/io/output.cpp
+    src/parse/parse.cpp
+    src/core/util.cpp
 )
 target_include_directories(worker_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(worker_lib PUBLIC Threads::Threads)
@@ -19,9 +22,13 @@ target_link_libraries(worker_lib PUBLIC Threads::Threads)
 add_executable(worker src/main.cpp)
 target_link_libraries(worker PRIVATE worker_lib)
 
-add_custom_command(TARGET worker POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:worker> ${CMAKE_CURRENT_SOURCE_DIR}/tests/
-)
+target_link_options(worker PRIVATE -static-libstdc++ -static-libgcc)
+
+if(WIN32 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    add_custom_command(TARGET worker POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:worker> ${CMAKE_CURRENT_SOURCE_DIR}/tests/
+    )
+endif()
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test.cpp)
     include(FetchContent)
