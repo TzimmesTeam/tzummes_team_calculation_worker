@@ -5,4 +5,4 @@
 
 #include "calc.hpp"
 
-DealIn parse_deal(const std::vector<std::string>& f);
+DealIn parse_deal(const std::vector<std::string> &f);

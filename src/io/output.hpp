@@ -5,6 +5,5 @@
 
 #include "calc.hpp"
 
-void write_ok(const std::filesystem::path& file,
-    long long id,
-    const std::vector<Flow>& flows);
+void write_ok(const std::filesystem::path &file, long long id,
+              const std::vector<Flow> &flows);
