@@ -1,6 +1,6 @@
 import datetime as dt
 import json
-import shutil
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -9,8 +9,9 @@ import pandas as pd
 
 HERE = Path(__file__).parent
 EPOCH = dt.date(1970, 1, 1)
-RESULT_DIR = HERE / "result"
 CALC = HERE / ("worker.exe" if sys.platform.startswith("win") else "worker")
+
+DEFAULT_CONNINFO = "host=localhost port=5432 dbname=deal_db user=deal_user password=deal_pass"
 
 KEY_RATES = [
     ("2020-01-01", 6.25), ("2020-03-01", 6.0), ("2020-05-01", 5.5), ("2020-07-01", 4.5),
@@ -27,6 +28,7 @@ KEY_RATES = [
 DISC = {"ANN": 1, "RGM": 2, "SIMPLE": 3}
 RATE_TYPE = {"FIXED": 1, "FLOAT": 2}
 DAY_CONV = {"ACT/ACT": 1, "ACT/ACT ISDA": 2, "ACT/365": 3}
+
 
 def find_deals_file():
     for f in sorted(HERE.glob("*.xlsx")):
@@ -198,9 +200,15 @@ def build_line(r, supplement):
 
 def main():
     if not CALC.exists():
-        raise FileNotFoundError()
+        raise FileNotFoundError(f"{CALC} — соберите worker и положите рядом со скриптом")
 
+    # 1) Excel: явный аргумент или первый *.xlsx в HERE
     excel = Path(sys.argv[1]) if len(sys.argv) > 1 else find_deals_file()
+
+    # 2) run_id / batch_id: из argv, иначе run_id = timestamp, batch_id = 1
+    run_id = int(sys.argv[2]) if len(sys.argv) > 2 else int(dt.datetime.now().timestamp())
+    batch_id = int(sys.argv[3]) if len(sys.argv) > 3 else 1
+
     df = pd.read_excel(excel, sheet_name=0)
     rows = [r for r in df.to_dict("records") if not is_empty(r.get("deal_id"))]
     supplement = read_supplement(HERE)
@@ -214,15 +222,26 @@ def main():
         except (ValueError, KeyError, TypeError):
             lines.append("")
 
-    if RESULT_DIR.exists():
-        shutil.rmtree(RESULT_DIR)
+    conninfo = os.environ.get("PG_CONNINFO", DEFAULT_CONNINFO)
+    env = {**os.environ, "PG_CONNINFO": conninfo}
 
-    res = subprocess.run([str(CALC), str(RESULT_DIR)],
-                         input="\n".join(lines) + "\n",
-                         capture_output=True, text=True, encoding="utf-8")
+    print(f"[run_id={run_id} batch_id={batch_id}] excel={excel.name}, deals={len(rows)}")
+
+    res = subprocess.run(
+        [str(CALC), str(run_id), str(batch_id)],
+        input="\n".join(lines) + "\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+
+    # worker печатает "ok=N error=M" в stdout, а построчные ошибки — в stderr
     print(res.stdout, end="")
+    if res.stderr:
+        print(res.stderr, file=sys.stderr, end="")
     if res.returncode != 0:
-        print(res.stderr, file=sys.stderr)
+        sys.exit(res.returncode)
 
 
 if __name__ == "__main__":

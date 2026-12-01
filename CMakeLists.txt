@@ -7,6 +7,23 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Threads REQUIRED)
 
+# --- libpqxx через FetchContent ---
+include(FetchContent)
+FetchContent_Declare(
+    libpqxx
+    GIT_REPOSITORY https://github.com/jtv/libpqxx.git
+    GIT_TAG        7.9.2
+    GIT_SHALLOW    TRUE
+    EXCLUDE_FROM_ALL
+)
+
+# Рекомендуется для Linux: статическая сборка, чтобы не тащить .so
+set(SKIP_BUILD_TEST ON CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+
+FetchContent_MakeAvailable(libpqxx)
+
+# --- Ваши цели ---
 add_library(worker_lib
     src/calc.cpp
     src/rates.cpp
@@ -15,9 +32,10 @@ add_library(worker_lib
     src/io/output.cpp
     src/parse/parse.cpp
     src/core/util.cpp
+    src/db/db.cpp
 )
 target_include_directories(worker_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(worker_lib PUBLIC Threads::Threads)
+target_link_libraries(worker_lib PUBLIC Threads::Threads libpqxx::pqxx)
 
 add_executable(worker src/main.cpp)
 target_link_libraries(worker PRIVATE worker_lib)
