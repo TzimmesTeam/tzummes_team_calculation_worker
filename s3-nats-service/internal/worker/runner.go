@@ -20,13 +20,21 @@ func New(bin, ratesFile string) *Runner {
 	return &Runner{bin: bin, rates: filepath.Dir(ratesFile)}
 }
 
-type Result struct {
-	DealID int64           `json:"deal_id"`
-	Status string          `json:"status"`
-	Flows  json.RawMessage `json:"flows"`
+type Flow struct {
+	Date         string  `json:"date"`
+	Type         string  `json:"type"`
+	Amount       float64 `json:"amount"`
+	BalanceAfter float64 `json:"balance_after"`
+	Days         int64   `json:"days"`
 }
 
-func (r *Runner) Run(ctx context.Context, lines []string) ([]byte, error) {
+type Result struct {
+	DealID int64  `json:"deal_id"`
+	Status string `json:"status"`
+	Flows  []Flow `json:"flows"`
+}
+
+func (r *Runner) Run(ctx context.Context, lines []string) ([]Result, error) {
 	cmd := exec.CommandContext(ctx, r.bin)
 	cmd.Dir = r.rates
 	cmd.Stdin = strings.NewReader(strings.Join(lines, "\n") + "\n")
@@ -34,13 +42,12 @@ func (r *Runner) Run(ctx context.Context, lines []string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("worker run: %w (stderr: %s)", err, stderr.String())
 	}
 
+	var results []Result
 	dec := json.NewDecoder(bytes.NewReader(stdout.Bytes()))
-	var out bytes.Buffer
 	for {
 		var res Result
 		if err := dec.Decode(&res); err == io.EOF {
@@ -48,9 +55,7 @@ func (r *Runner) Run(ctx context.Context, lines []string) ([]byte, error) {
 		} else if err != nil {
 			return nil, fmt.Errorf("worker stdout parse: %w", err)
 		}
-		line, _ := json.Marshal(res)
-		out.Write(line)
-		out.WriteByte('\n')
+		results = append(results, res)
 	}
-	return out.Bytes(), nil
+	return results, nil
 }

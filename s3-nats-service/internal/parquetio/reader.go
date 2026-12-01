@@ -65,14 +65,11 @@ type DealRow struct {
 	SubIndicatorLagCd                   *int32    `parquet:"sub_indicator_lag_cd,optional"`
 }
 
-// Deal — сделка в виде 46 полей для C++ воркера.
 type Deal struct {
 	ID     int64
 	Fields [46]string
 }
 
-// ReadDeals читает CURATED parquet и возвращает сделки, отфильтрованные по allowIDs
-// (если allowIDs == nil — берутся все).
 func ReadDeals(data []byte, allowIDs map[int64]bool) ([]Deal, error) {
 	pr := parquet.NewGenericReader[DealRow](bytes.NewReader(data))
 	defer pr.Close()
@@ -99,7 +96,6 @@ func ReadDeals(data []byte, allowIDs map[int64]bool) ([]Deal, error) {
 	return deals, nil
 }
 
-// ReadDealIDs читает ids.parquet (одна колонка deal_id) в set.
 func ReadDealIDs(data []byte) (map[int64]bool, error) {
 	type IDRow struct {
 		DealID int64 `parquet:"deal_id"`
@@ -125,7 +121,6 @@ func ReadDealIDs(data []byte) (map[int64]bool, error) {
 	return out, nil
 }
 
-// rowToDeal собирает 46 полей в порядке, который ждёт parse_deal в C++.
 func rowToDeal(r DealRow) Deal {
 	var f [46]string
 	f[0] = strconv.FormatInt(r.DealID, 10)
@@ -179,7 +174,6 @@ func rowToDeal(r DealRow) Deal {
 
 func (d Deal) Line() string { return strings.Join(d.Fields[:], ";") }
 
-// --- helpers ---
 
 func optInt64(v *int64) string {
 	if v == nil {
