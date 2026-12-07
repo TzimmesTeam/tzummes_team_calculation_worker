@@ -12,6 +12,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
+type Tuning struct {
+	AckWait       time.Duration
+	MaxDeliver    int
+	MaxAckPending int
+}
+
 type Service struct {
 	nc     *nats.Conn
 	js     jetstream.JetStream
@@ -22,7 +28,21 @@ type Service struct {
 	log    *slog.Logger
 }
 
-func New(ctx context.Context, url, stream, reqSubject, resSubject, consumerName string, log *slog.Logger) (*Service, error) {
+func streamConfig(name, reqSubject string) jetstream.StreamConfig {
+	prefix, _, found := strings.Cut(reqSubject, ".")
+	if !found || prefix == "" {
+		prefix = "calc"
+	}
+	return jetstream.StreamConfig{
+		Name:       name,
+		Subjects:   []string{prefix + ".>"},
+		Retention:  jetstream.WorkQueuePolicy,
+		Storage:    jetstream.FileStorage,
+		Duplicates: 10 * time.Minute,
+	}
+}
+
+func New(ctx context.Context, url, stream, reqSubject, resSubject, consumerName string, tuning Tuning, log *slog.Logger) (*Service, error) {
 	nc, err := nats.Connect(url, nats.MaxReconnects(-1), nats.ReconnectWait(2*time.Second))
 	if err != nil {
 		return nil, fmt.Errorf("nats connect: %w", err)
@@ -33,22 +53,32 @@ func New(ctx context.Context, url, stream, reqSubject, resSubject, consumerName 
 		return nil, err
 	}
 
-	if _, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
-		Name:     stream,
-		Subjects: []string{reqSubject, resSubject},
-	}); err != nil {
+	if _, err := js.CreateOrUpdateStream(ctx, streamConfig(stream, reqSubject)); err != nil {
 		nc.Close()
-		return nil, fmt.Errorf("create stream: %w", err)
+		return nil, fmt.Errorf("create stream %q: %w "+
+			"(retention/subjects must match control-plane; if an old stream with Limits retention exists, "+
+			"delete it once: nats stream rm %s -f)", stream, err, stream)
+	}
+
+	if tuning.AckWait <= 0 {
+		tuning.AckWait = 15 * time.Minute
+	}
+	if tuning.MaxDeliver <= 0 {
+		tuning.MaxDeliver = 5
+	}
+	if tuning.MaxAckPending <= 0 {
+		tuning.MaxAckPending = 1
 	}
 
 	cfg := jetstream.ConsumerConfig{
+		Durable:       consumerName,
 		Name:          consumerName,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		DeliverPolicy: jetstream.DeliverAllPolicy,
 		FilterSubject: reqSubject,
-		AckWait:       5 * time.Minute,
-		MaxDeliver:    5,
-		MaxAckPending: 100,
+		AckWait:       tuning.AckWait,
+		MaxDeliver:    tuning.MaxDeliver,
+		MaxAckPending: tuning.MaxAckPending,
 	}
 
 	con, err := js.CreateOrUpdateConsumer(ctx, stream, cfg)
@@ -66,13 +96,10 @@ func New(ctx context.Context, url, stream, reqSubject, resSubject, consumerName 
 }
 
 func (s *Service) Recreate(ctx context.Context) error {
-	if _, err := s.js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
-		Name:     s.stream,
-		Subjects: []string{s.cfg.FilterSubject, s.resSub},
-	}); err != nil {
+	if _, err := s.js.CreateOrUpdateStream(ctx, streamConfig(s.stream, s.cfg.FilterSubject)); err != nil {
 		return err
 	}
-	_ = s.js.DeleteConsumer(ctx, s.stream, s.cfg.Name)
+	_ = s.js.DeleteConsumer(ctx, s.stream, s.cfg.Durable)
 	con, err := s.js.CreateConsumer(ctx, s.stream, s.cfg)
 	if err != nil {
 		return err
@@ -111,4 +138,27 @@ func (s *Service) Close() {
 	if s.nc != nil {
 		s.nc.Close()
 	}
+}
+
+
+func Heartbeat(ctx context.Context, msg jetstream.Msg, interval time.Duration) func() {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	done := make(chan struct{})
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				_ = msg.InProgress()
+			}
+		}
+	}()
+	return func() { close(done) }
 }
