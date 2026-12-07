@@ -22,6 +22,20 @@ type Service struct {
 	log    *slog.Logger
 }
 
+func streamConfig(name, reqSubject string) jetstream.StreamConfig {
+	prefix, _, found := strings.Cut(reqSubject, ".")
+	if !found || prefix == "" {
+		prefix = "calc"
+	}
+	return jetstream.StreamConfig{
+		Name:       name,
+		Subjects:   []string{prefix + ".>"},
+		Retention:  jetstream.WorkQueuePolicy,
+		Storage:    jetstream.FileStorage,
+		Duplicates: 10 * time.Minute,
+	}
+}
+
 func New(ctx context.Context, url, stream, reqSubject, resSubject, consumerName string, log *slog.Logger) (*Service, error) {
 	nc, err := nats.Connect(url, nats.MaxReconnects(-1), nats.ReconnectWait(2*time.Second))
 	if err != nil {
@@ -33,15 +47,17 @@ func New(ctx context.Context, url, stream, reqSubject, resSubject, consumerName 
 		return nil, err
 	}
 
-	if _, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
-		Name:     stream,
-		Subjects: []string{reqSubject, resSubject},
-	}); err != nil {
+	if _, err := js.CreateOrUpdateStream(ctx, streamConfig(stream, reqSubject)); err != nil {
 		nc.Close()
-		return nil, fmt.Errorf("create stream: %w", err)
+		return nil, fmt.Errorf("create stream %q: %w "+
+			"(retention/subjects must match control-plane; if an old stream with Limits retention exists, "+
+			"delete it once: nats stream rm %s -f)", stream, err, stream)
 	}
 
 	cfg := jetstream.ConsumerConfig{
+		// Durable обязателен: без него консьюмер эфемерный, исчезает по
+		// InactiveThreshold и не сохраняет позицию чтения между рестартами.
+		Durable:       consumerName,
 		Name:          consumerName,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		DeliverPolicy: jetstream.DeliverAllPolicy,
@@ -66,13 +82,10 @@ func New(ctx context.Context, url, stream, reqSubject, resSubject, consumerName 
 }
 
 func (s *Service) Recreate(ctx context.Context) error {
-	if _, err := s.js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
-		Name:     s.stream,
-		Subjects: []string{s.cfg.FilterSubject, s.resSub},
-	}); err != nil {
+	if _, err := s.js.CreateOrUpdateStream(ctx, streamConfig(s.stream, s.cfg.FilterSubject)); err != nil {
 		return err
 	}
-	_ = s.js.DeleteConsumer(ctx, s.stream, s.cfg.Name)
+	_ = s.js.DeleteConsumer(ctx, s.stream, s.cfg.Durable)
 	con, err := s.js.CreateConsumer(ctx, s.stream, s.cfg)
 	if err != nil {
 		return err
