@@ -1,0 +1,32 @@
+name: lint
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: pipx run --spec clang-format==18.1.8 clang-format --version
+      - name: Check formatting and dependency direction
+        run: |
+          git ls-files -z -- 'include/*.hpp' 'src/*.cpp' 'tests/*.cpp' 'tools/*.cpp' | xargs -0 pipx run --spec clang-format==18.1.8 clang-format --dry-run --Werror
+          if find src -type f ! -name '*.cpp' | grep . || find include -type f ! -name '*.hpp' | grep .; then
+            echo 'Keep declarations under include/ and implementations under src/' >&2
+            exit 1
+          fi
+          core=(include/cashflow/{domain,application} src/{domain,application})
+          if grep -RE '^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"](arrow/|parquet/|nats/|libpq|curl/|.*adapters/)' "${core[@]}"; then
+            echo 'Transport dependency inside the calculation core' >&2
+            exit 1
+          fi
+          if grep -RE '#[[:space:]]*include.*application/' include/cashflow/domain src/domain; then
+            echo 'Domain must not depend on application' >&2
+            exit 1
+          fi
