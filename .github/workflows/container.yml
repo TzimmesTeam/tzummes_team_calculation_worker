@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: TzimmesTeam/tzummes_team_pv_worker
+          ref: f6debe1b497d3ec3fc002c3aa922233b74f8773d
           path: tzummes_team_pv_worker
           persist-credentials: false
           token: ${{ secrets.ZIMMES_REPO_READ_TOKEN || github.token }}

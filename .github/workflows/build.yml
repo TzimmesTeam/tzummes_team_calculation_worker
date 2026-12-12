@@ -20,12 +20,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: TzimmesTeam/tzummes_team_pv_worker
+          ref: f6debe1b497d3ec3fc002c3aa922233b74f8773d
           path: deps/pv
           persist-credentials: false
           token: ${{ secrets.ZIMMES_REPO_READ_TOKEN || github.token }}
       - uses: actions/checkout@v4
         with:
           repository: TzimmesTeam/control-plane
+          ref: bd511e406151c6c6046b1bd4476a79c36bbf91fd
           path: deps/control-plane
           persist-credentials: false
           token: ${{ secrets.ZIMMES_REPO_READ_TOKEN || github.token }}
