@@ -24,18 +24,11 @@ jobs:
           path: deps/pv
           persist-credentials: false
           token: ${{ secrets.ZIMMES_REPO_READ_TOKEN || github.token }}
-      - uses: actions/checkout@v4
-        with:
-          repository: TzimmesTeam/control-plane
-          ref: bd511e406151c6c6046b1bd4476a79c36bbf91fd
-          path: deps/control-plane
-          persist-credentials: false
-          token: ${{ secrets.ZIMMES_REPO_READ_TOKEN || github.token }}
-      - run: sudo apt-get update && sudo apt-get install -y libprotobuf-dev protobuf-compiler libnats-dev libpq-dev libcurl4-openssl-dev nlohmann-json3-dev
+      - run: sudo apt-get update && sudo apt-get install -y libprotobuf-dev protobuf-compiler libnats-dev libpq-dev libcurl4-openssl-dev
       - name: Release build and integration tests
         run: |
           arrow=$(python -c 'from pathlib import Path; import pyarrow; print(Path(pyarrow.__file__).parent)')
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_WORKER_SERVICE=ON -DPV_SOURCE_DIR="$PWD/deps/pv" -DTASK_FIXTURE="$PWD/deps/control-plane/testdata/task_v2.json" -DARROW_ROOT="$arrow"
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_WORKER_SERVICE=ON -DPV_SOURCE_DIR="$PWD/deps/pv" -DARROW_ROOT="$arrow"
           cmake --build build --parallel 2
           ctest --test-dir build -N | grep -F "NativeWorker."
           ctest --test-dir build --output-on-failure --timeout 120 --no-tests=error

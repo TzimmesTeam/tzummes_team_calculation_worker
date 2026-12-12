@@ -1,7 +1,6 @@
 #include "cashflow/adapters/nats/broker.hpp"
 #include "cashflow/adapters/nats/task_contract.hpp"
 #include <nats/nats.h>
-#include <nlohmann/json.hpp>
 #include <condition_variable>
 #include <iostream>
 #include <syncstream>
@@ -40,37 +39,14 @@ private:
   std::jthread thread_;
 };
 
-std::string extract_task_id(std::string_view body) {
-  const auto value = nlohmann::json::parse(body, nullptr, false);
-  if (!value.is_object())
-    return {};
-  const auto found = value.find("task_id");
-  if (found == value.end() || !found->is_string())
-    return {};
-  auto id = found->get<std::string>();
-  try {
-    service::uuid_bytes(id);
-    return id;
-  } catch (const InputError &) {
-    return {};
-  }
-}
-
 } // namespace
 class Broker::Impl {
 public:
   explicit Impl(BrokerConfig config_in)
-      : legacy_(config_in.legacy), drop_ack_(config_in.drop_ack), protobuf_(config_in.protobuf),
-        stream_(std::move(config_in.stream)),
-        subject_(config_in.prefix + (legacy_     ? ".cashflow.tasks"
-                                     : protobuf_ ? ".cashflow.v3.tasks"
-                                                 : ".cashflow.v2.tasks")),
-        events_(config_in.prefix + (legacy_     ? ".cashflow.events"
-                                    : protobuf_ ? ".cashflow.v3.events"
-                                                : ".cashflow.v2.events")),
-        consumer_(std::move(config_in.consumer)), ack_wait_ms_(config_in.ack_wait_ms) {
-    if (legacy_ && protobuf_)
-      throw std::invalid_argument("legacy and protobuf are mutually exclusive");
+      : drop_ack_(config_in.drop_ack), stream_(std::move(config_in.stream)),
+        subject_(config_in.prefix + ".cashflow.v3.tasks"),
+        events_(config_in.prefix + ".cashflow.v3.events"), consumer_(std::move(config_in.consumer)),
+        ack_wait_ms_(config_in.ack_wait_ms) {
     natsOptions *connection_options = nullptr;
     nats_check(natsOptions_Create(&connection_options), "NATS connection options");
     const std::unique_ptr<natsOptions, decltype(&natsOptions_Destroy)> options(connection_options,
@@ -155,46 +131,31 @@ private:
     std::string task_id;
     try {
       auto progress = std::make_unique<Progress>(msg, ack_wait_ms_);
-      auto result = [&](std::string_view code = {}, std::string_view message = {}) {
-        return protobuf_ ? proto_event(task_id, code, message)
-                         : service::task_event(task_id, code, message, legacy_);
-      };
       std::string event;
       try {
-        auto task = protobuf_ ? parse_proto_task(body, engine_version, task_id)
-                              : service::parse_task(body, engine_version, legacy_);
-        task_id = task.task_id;
+        auto task = parse_proto_task(body, engine_version, task_id);
         auto next = std::chrono::steady_clock::now();
         auto report = [&](int64_t completed) {
           const auto now = std::chrono::steady_clock::now();
-          if (legacy_ || (completed != task.deal_count && now < next))
+          if (completed != task.deal_count && now < next)
             return;
-          if (protobuf_)
-            publish(proto_progress(task_id, completed));
-          else
-            publish(nlohmann::json{{"contract_version", 2},
-                                   {"task_id", task_id},
-                                   {"status", "progress"},
-                                   {"processed_deals", completed}}
-                        .dump());
+          publish(proto_progress(task_id, completed));
           next = now + 1s;
         };
         report(0);
         const bool wrote = execute(std::move(task), report);
         if (wrote && pause > 0ms)
           std::this_thread::sleep_for(pause);
-        event = result();
+        event = proto_event(task_id);
       } catch (const service::BlockTooLarge &error) {
-        event = result("deal_too_large", error.what());
+        event = proto_event(task_id, "deal_too_large", error.what());
       } catch (const InputError &error) {
-        if (!protobuf_ && task_id.empty())
-          task_id = extract_task_id(body);
         if (task_id.empty()) {
           progress.reset();
           natsMsg_Term(msg, nullptr);
           return;
         }
-        event = result("invalid_input", error.what());
+        event = proto_event(task_id, "invalid_input", error.what());
       }
       publish(event);
       progress.reset();
@@ -217,7 +178,7 @@ private:
     }
   }
 
-  const bool legacy_, drop_ack_, protobuf_;
+  const bool drop_ack_;
   std::string stream_;
   std::string subject_;
   std::string events_;

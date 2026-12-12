@@ -369,15 +369,6 @@ std::shared_ptr<parquet::FileMetaData> ParquetSource::footer(S3File &file,
   }
 }
 
-void ParquetSource::pin(ObjectRevision &object) {
-  Response response{nullptr, 0, 0, {}, {}, {}, false};
-  ++requests_;
-  object.size = HttpRequest(config_).get(object_url(config_, object), object, response, {}, true);
-  if (object.size < 12 || response.etag.empty())
-    throw InputError("invalid legacy artifact");
-  object.etag = unquote_etag(response.etag);
-}
-
 DealsReader ParquetSource::open_deals(const Task &task, const std::vector<std::string> &columns,
                                       int64_t batch_size, int64_t prebuffer_limit,
                                       arrow::MemoryPool *pool) {
@@ -400,14 +391,12 @@ DealsReader ParquetSource::open_deals(const Task &task, const std::vector<std::s
     check(builder.Open(input, reader_properties, metadata));
     if (!metadata)
       metadata = builder.raw_reader()->metadata();
-    const bool legacy = !task.ids_uri.empty();
-    const auto end =
-        legacy ? metadata->num_row_groups() : task.first_row_group + task.row_group_count;
+    const auto end = task.first_row_group + task.row_group_count;
     if (end > metadata->num_row_groups())
       throw InputError("row group range exceeds source footer");
     std::vector<int> groups(end - task.first_row_group);
     std::iota(groups.begin(), groups.end(), task.first_row_group);
-    auto remaining = legacy ? metadata->num_rows() : task.deal_count;
+    auto remaining = task.deal_count;
     for (const auto i : groups) {
       const auto rows = metadata->RowGroup(i)->num_rows();
       if (rows < 0 || rows > remaining)

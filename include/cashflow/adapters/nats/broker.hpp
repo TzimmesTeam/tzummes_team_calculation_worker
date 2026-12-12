@@ -6,7 +6,7 @@ namespace service {
 struct BrokerConfig {
   std::string url, stream, prefix, consumer;
   int64_t ack_wait_ms;
-  bool legacy, drop_ack, protobuf;
+  bool drop_ack;
 };
 class Broker {
 public:

@@ -4,41 +4,14 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
-#include <limits>
-#include <nlohmann/json.hpp>
 
 namespace service {
 namespace {
-
-using Json = nlohmann::json;
 
 void check_field(std::string_view value, const char *name, bool optional = false) {
   if ((!optional && value.empty()) || value.size() > 4096 ||
       std::ranges::any_of(value, [](unsigned char ch) { return ch < 32 || ch == 127; }))
     throw InputError(std::string("invalid string ") + name);
-}
-
-std::string field(const Json &object, const char *name, bool optional = false) {
-  const auto it = object.find(name);
-  if (it == object.end() && optional)
-    return {};
-  if (it == object.end() || !it->is_string())
-    throw InputError(std::string("invalid string ") + name);
-  auto value = it->get<std::string>();
-  check_field(value, name, optional);
-  return value;
-}
-
-int64_t integer(const Json &object, const char *name, int64_t minimum,
-                int64_t maximum = std::numeric_limits<int64_t>::max()) {
-  const auto it = object.find(name);
-  if (it == object.end() || !it->is_number_integer() ||
-      (it->is_number_unsigned() && it->get<uint64_t>() > static_cast<uint64_t>(maximum)))
-    throw InputError(std::string("invalid integer ") + name);
-  const auto value = it->get<int64_t>();
-  if (value < minimum || value > maximum)
-    throw InputError(std::string("out of range integer ") + name);
-  return value;
 }
 
 int32_t report_date(std::string_view value) {
@@ -68,69 +41,6 @@ void validate_revision(const ObjectRevision &object) {
 }
 
 } // namespace
-
-Task parse_task(std::string_view body, std::string_view engine_version, bool legacy) {
-  try {
-    const auto json = Json::parse(body);
-    if (!json.is_object() ||
-        (legacy ? json.contains("contract_version")
-                : integer(json, "contract_version", 2, 2) != 2) ||
-        field(json, "stage") != "cashflow")
-      throw InputError("unexpected cashflow task contract");
-    const auto requested_engine = field(json, "engine_version", true);
-    if (!requested_engine.empty() && requested_engine != engine_version)
-      throw InputError("worker does not support requested engine_version");
-
-    Task task{};
-    task.run_id = field(json, "run_id");
-    task.batch_id = field(json, "batch_id");
-    task.task_id = field(json, "task_id");
-    task.attempt = static_cast<int32_t>(integer(json, "attempt", 1, INT32_MAX));
-    task.snapshot_id = field(json, "snapshot_id");
-    task.portfolio_id = field(json, "portfolio_id");
-    task.report_days = report_date(field(json, "report_dttm"));
-    task.source = {field(json, "source_uri"), field(json, "source_version_id", true),
-                   field(json, "source_etag", true),
-                   legacy ? 0 : integer(json, "source_size_bytes", 12)};
-    task.curves = {field(json, "curves_uri"), field(json, "curves_version_id", true),
-                   field(json, "curves_etag", true), 0};
-    uuid_bytes(task.run_id);
-    uuid_bytes(task.batch_id);
-    uuid_bytes(task.task_id);
-    validate_revision(task.source);
-    if (legacy) {
-      task.ids_uri = field(json, "deal_ids_link");
-      if (!task.ids_uri.starts_with("s3://") || !task.curves.uri.starts_with("s3://"))
-        throw InputError("invalid legacy artifact URI");
-      return task;
-    }
-    task.first_row_group = static_cast<int32_t>(integer(json, "first_row_group", 0, INT32_MAX));
-    task.row_group_count = static_cast<int32_t>(integer(json, "row_group_count", 1, INT32_MAX));
-    task.deal_count = integer(json, "deal_count", 1);
-    validate_revision(task.curves);
-    if (task.row_group_count > INT32_MAX - task.first_row_group)
-      throw InputError("row group range overflows");
-    return task;
-  } catch (const Json::exception &error) {
-    throw InputError(std::string("invalid task JSON: ") + error.what());
-  }
-}
-
-std::string task_event(std::string_view task_id, std::string_view error_code,
-                       std::string_view error, bool legacy) {
-  Json result{{"contract_version", 2},
-              {"task_id", task_id},
-              {"status", error_code.empty() ? "success" : "error"}};
-  if (legacy) {
-    result.erase("contract_version");
-    result["database_result"] = true;
-  }
-  if (!error_code.empty()) {
-    result["error_code"] = error_code;
-    result["error"] = error.substr(0, 512);
-  }
-  return result.dump(-1, ' ', false, Json::error_handler_t::replace);
-}
 
 namespace wire = zimmes::cashflow::v3;
 
@@ -173,8 +83,7 @@ Task parse_proto_task(std::string_view body, std::string_view engine_version,
               revision(input.curves(), 0),
               static_cast<int32_t>(input.first_row_group()),
               static_cast<int32_t>(input.row_group_count()),
-              input.deal_count(),
-              {}};
+              input.deal_count()};
 }
 
 std::string proto_progress(std::string_view id, int64_t completed) {

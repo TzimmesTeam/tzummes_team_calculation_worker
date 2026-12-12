@@ -139,12 +139,10 @@ int main() {
                                   return std::make_unique<service::ResultStore>(dsn, timeout);
                                 },
                                 (bytes - footer_cache) / slots, rows, mode, io_report});
-    const bool protobuf = env("NATS_PROTOBUF") == "true";
     service::Broker broker({env("NATS_URL", "nats://nats:4222"),
                             env("NATS_STREAM", "CONTROL_PLANE"), env("NATS_PREFIX", "calc"),
-                            env("NATS_CONSUMER", protobuf ? "cashflow-v3" : "cashflow-v2"),
-                            ack_wait, env("WORKER_LEGACY") == "true",
-                            env("WORKER_TEST_DROP_ACK") == "true", protobuf});
+                            env("NATS_CONSUMER", "cashflow-v3"), ack_wait,
+                            env("WORKER_TEST_DROP_ACK") == "true"});
 
     std::atomic<bool> failed{false};
     std::vector<std::jthread> workers;
@@ -173,7 +171,7 @@ int main() {
     workers.clear();
     return failed.load() ? 1 : 0;
   } catch (const std::exception &error) {
-    std::cerr << "cashflow-v2: " << error.what() << '\n';
+    std::cerr << "cashflow-worker: " << error.what() << '\n';
     return 1;
   }
 }

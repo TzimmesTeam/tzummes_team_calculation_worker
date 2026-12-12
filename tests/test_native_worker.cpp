@@ -3,9 +3,6 @@
 #include "cashflow/adapters/nats/task_contract.hpp"
 
 #include <gtest/gtest.h>
-#include <nlohmann/json.hpp>
-
-#include <fstream>
 
 namespace {
 
@@ -83,28 +80,6 @@ TEST(NativeWorker, MissingRequiredColumnsFailWithFieldName) {
   }
 }
 
-TEST(NativeWorker, ReadsSharedV2TaskAndRejectsUnpinnedRevision) {
-  std::ifstream input(ZIMMES_V2_TASK_FIXTURE);
-  ASSERT_TRUE(input);
-  nlohmann::json payload;
-  input >> payload;
-  const auto required_engine = payload.value("engine_version", "");
-  auto task = service::parse_task(payload.dump(), required_engine);
-  EXPECT_GT(task.deal_count, 0);
-  EXPECT_GT(task.row_group_count, 0);
-  EXPECT_EQ(nlohmann::json::parse(service::task_event(task.task_id)).at("status"), "success");
-  EXPECT_THROW(service::parse_task(payload.dump(), required_engine, true), service::InputError);
-  auto legacy = payload;
-  legacy.erase("contract_version");
-  legacy["deal_ids_link"] = "s3://artifacts/ids.parquet";
-  EXPECT_THROW(service::parse_task(legacy.dump(), required_engine), service::InputError);
-  EXPECT_EQ(service::parse_task(legacy.dump(), required_engine, true).ids_uri,
-            "s3://artifacts/ids.parquet");
-  payload.erase("source_etag");
-  payload.erase("source_version_id");
-  EXPECT_THROW(service::parse_task(payload.dump(), required_engine), service::InputError);
-}
-
 } // namespace
 
 TEST(NativeWorker, RejectsDifferentReportDate) {
@@ -132,6 +107,8 @@ TEST(NativeWorker, ProtobufRequiresExplicitGroupAndPinnedSource) {
   auto parse = [&] { return service::parse_proto_task(message.SerializeAsString(), "v2.1", id); };
   EXPECT_THROW(parse(), service::InputError);
   EXPECT_EQ(id, message.task_id());
+  EXPECT_THROW(service::parse_proto_task(R"({"task_id":"obsolete"})", "v2.1", id),
+               service::InputError);
   message.set_first_row_group(0);
   EXPECT_EQ(parse().deal_count, 4);
   message.set_first_row_group(INT32_MAX);

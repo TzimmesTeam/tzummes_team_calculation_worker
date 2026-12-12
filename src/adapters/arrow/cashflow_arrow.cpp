@@ -191,7 +191,7 @@ void check(const arrow::Status &status) {
     throw InputError(status.ToString());
 }
 
-double legacy_six_decimals(double value) {
+double round_six_decimals(double value) {
   if (!std::isfinite(value))
     throw InputError("nonfinite cashflow result");
   char text[400];
@@ -395,8 +395,8 @@ std::shared_ptr<arrow::RecordBatch> cashflow_batch(const std::vector<DealFlows> 
       check(sequence->Append(index++));
       check(dates->Append(static_cast<int32_t>(flow.date.time_since_epoch().count())));
       check(types->Append(flow.type));
-      check(amounts->Append(legacy_six_decimals(flow.amount)));
-      check(balances->Append(legacy_six_decimals(flow.balance_after)));
+      check(amounts->Append(round_six_decimals(flow.amount)));
+      check(balances->Append(round_six_decimals(flow.balance_after)));
       check(days->Append(static_cast<int32_t>(flow.days)));
       ++rows;
     }

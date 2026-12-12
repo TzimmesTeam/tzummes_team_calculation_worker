@@ -2,32 +2,27 @@
 
 ## Нативный воркер Cashflow
 
-Основной стенд задаёт `NATS_PROTOBUF=true`. Воркер читает бинарные задачи
+Воркер читает бинарные задачи
 из `calc.cashflow.v3.tasks` через durable `cashflow-v3` и пишет события в
 `calc.cashflow.v3.events`. CMake генерирует код в каталоге сборки из
 [локальной копии схемы](contracts/cashflow.proto). Источник схемы находится в
 `infrastructure/contracts`. Обновление выполняется командой `make contracts`
 в Infrastructure. YaFF используется локально для ставок.
 
-### Совместимость с JSON v2
-
-При запуске вне Compose без `NATS_PROTOBUF=true` используются следующие правила.
-
 Один C++-процесс читает закреплённый Parquet из S3, передаёт денежные потоки в PV через Arrow и записывает оба результата в PostgreSQL. Формулы берутся из существующих ядер. Cashflow сохраняет прежнюю точность в шесть знаков, PV — восемь. Для нескольких потоков одного типа и даты используется стабильный `flow_seq`.
 
-- Задачи `calc.cashflow.v2.tasks` содержат `contract_version=2`, идентификаторы попытки, исходный объект и объект кривых с закреплёнными ревизиями, размер исходного объекта и диапазон row groups.
+- Задачи `calc.cashflow.v3.tasks` содержат идентификаторы попытки, исходный объект и объект кривых с закреплёнными ревизиями, размер исходного объекта и диапазон row groups.
 - Воркер записывает обе таблицы через бинарный COPY. Маркер `worker_results.completed_attempts` фиксируется той же транзакцией. Повтор задачи с уже записанным `task_id` переиспользует маркер, после чего воркер публикует событие и подтверждает доставку.
-- События `calc.cashflow.v2.events` содержат `contract_version`, `task_id`, `status` и при отказе `error_code` и `error`. Временные сбои оставляют задачу для повторной доставки.
+- События `calc.cashflow.v3.events` содержат `task_id` и один из вариантов `progress`, `success`, `failure`. При временных сбоях задача доставляется повторно.
 - После принятия попытки Control Plane возвращает `results_ready=true`. SQL-читатель получает данные из `worker_results.accepted_cashflow` и `worker_results.accepted_pv` по `run_id`.
 
-Для завершения очереди задач со списками ID профиль Compose `legacy` включает `WORKER_LEGACY=true` и отдельный durable `cashflow-worker`. В этом режиме воркер читает `deal_ids_link` старого планировщика и сканирует исходный Parquet. Списки должны состоять из уникальных последовательных строк. Задачи v2 используют отдельный subject и выборку по группам строк.
 
 Dockerfile собирается из общего корня, где находятся оба воркера. Сервис требует миграции Control Plane по `0005_task_progress.sql` включительно, затем миграции результатов из `infrastructure/migrations/worker/`. Протокол и стенд описаны в [документации интеграции](../infrastructure/docs/integration.md).
 
 | Переменная | Назначение |
 |---|---|
 | `DB_DSN` | PostgreSQL с правами на запись результатов попытки |
-| `NATS_URL`, `NATS_STREAM`, `NATS_PREFIX`, `NATS_CONSUMER` | Подключение и durable JetStream. Стандартные значения `nats://nats:4222`, `CONTROL_PLANE`, `calc`, `cashflow-v2` |
+| `NATS_URL`, `NATS_STREAM`, `NATS_PREFIX`, `NATS_CONSUMER` | Подключение и durable JetStream. Стандартные значения `nats://nats:4222`, `CONTROL_PLANE`, `calc`, `cashflow-v3` |
 | `S3_ENDPOINT`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Path-style S3 с SigV4. Токен опционален |
 | `WORKER_THREADS`, `WORKER_MAX_ACTIVE` | Общий пул CPU и предел активных задач. По умолчанию 4 и 2 |
 | `WORKER_PIN_THREADS` | На Linux закрепляет команды OpenMP по разрешённому CPU-набору. По умолчанию `false` |
@@ -39,7 +34,7 @@ Dockerfile собирается из общего корня, где наход�
 | `WORKER_FULL_READ` | При `true` читает вход целиком для сравнения с диапазонным чтением |
 | `WORKER_PV_MODE` | `auto`, `scalar` или `simd`. Принудительный SIMD требует поддержки CPU |
 
-Версия плана в БД остаётся 2. Движок v2.1 проверяет дату каждой строки, делит ACT/ACT ISDA на границах лет и возвращает дни отдельного периода. Событие `progress` с `processed_deals` сообщает о старте и продвижении попытки. При ошибках `invalid_input` и `deal_too_large` Control Plane завершает расчёт. Бюджет ограничивает буферы и графики, полный RSS включает также библиотеки, стеки и аллокаторы.
+Движок v2.1 проверяет дату каждой строки, делит ACT/ACT ISDA на границах лет и возвращает дни отдельного периода. Событие `progress` с `processed_deals` сообщает о старте и продвижении попытки. При ошибках `invalid_input` и `deal_too_large` Control Plane завершает расчёт. Бюджет ограничивает буферы и графики, полный RSS включает также библиотеки, стеки и аллокаторы.
 
 ## Структура
 
@@ -64,7 +59,7 @@ cmake --build build --parallel 2
 ctest --test-dir build --output-on-failure --no-tests=error
 ```
 
-Сервис использует библиотеку PV из соседнего репозитория и тестовую задачу из Control Plane. Для полной сборки нужны PyArrow 26.0.1, libcurl, libpq, libnats, protoc и libprotobuf-dev версии 3.15 или новее, OpenMP, nlohmann-json и YaFF. Точные зависимости указаны в [CI](.github/workflows/build.yml).
+Сервис использует библиотеку PV из соседнего репозитория. Для полной сборки нужны PyArrow 26.0.1, libcurl, libpq, libnats, protoc и libprotobuf-dev версии 3.15 или новее, OpenMP, YaFF. Точные зависимости указаны в [CI](.github/workflows/build.yml).
 
 ```bash
 arrow=$(python -c 'from pathlib import Path; import pyarrow; print(Path(pyarrow.__file__).parent)')
@@ -74,7 +69,7 @@ ctest --test-dir build-service --output-on-failure --no-tests=error
 docker build -f Dockerfile ..
 ```
 
-Пути к PV и JSON-задаче можно изменить через `PV_SOURCE_DIR` и `TASK_FIXTURE`. Исполняемый файл — `build-service/cashflow-v2`. Конфигурация Compose находится в общем инфраструктурном проекте.
+Путь к PV задаётся через `PV_SOURCE_DIR`. Исполняемый файл — `build-service/cashflow-worker`. Конфигурация Compose находится в Infrastructure.
 
 ## Выпуск
 

@@ -8,7 +8,6 @@
 #include <chrono>
 #include <syncstream>
 #include <iostream>
-#include <unordered_set>
 
 namespace service {
 
@@ -48,31 +47,6 @@ bool Pipeline::run(Task task, const std::atomic<bool> &stopping, int threads,
                    const std::function<void(int64_t)> &progress) {
   arrow::ProxyMemoryPool usage(arrow::default_memory_pool());
   arrow::CappedMemoryPool memory(&usage, config_.bytes_per_task * 3 / 4);
-  std::unordered_set<int64_t> selected;
-  if (!task.ids_uri.empty()) {
-    Task ids{};
-    ids.ids_uri = task.ids_uri;
-    ids.source.uri = task.ids_uri;
-    source_.pin(ids.source);
-    auto reader = source_.read(ids, {"deal_id"}, config_.batch_rows, 0, &memory);
-    while (auto rows = reader()) {
-      auto values = std::dynamic_pointer_cast<arrow::Int64Array>(rows->GetColumnByName("deal_id"));
-      if (!values || values->null_count())
-        throw InputError("invalid legacy deal IDs");
-      for (int64_t i = 0; i < values->length(); ++i) {
-        if (selected.size() >= static_cast<size_t>(config_.bytes_per_task / 1024) ||
-            !selected.insert(values->Value(i)).second)
-          throw InputError("oversized or duplicate legacy deal IDs");
-      }
-    }
-    if (selected.empty())
-      throw InputError("empty legacy batch");
-    task.deal_count = selected.size();
-    source_.pin(task.source);
-    source_.pin(task.curves);
-    if (task.curves.size > 2 * 1024 * 1024)
-      throw InputError("oversized legacy curves");
-  }
   auto store = config_.writer();
   if (!store->begin(task))
     return false;
@@ -87,25 +61,6 @@ bool Pipeline::run(Task task, const std::atomic<bool> &stopping, int threads,
   Clock::duration calculation{}, packing{}, discount{}, copy{};
   int64_t deal_count = 0;
   while (auto rows = reader()) {
-    if (!task.ids_uri.empty()) {
-      auto ids = std::dynamic_pointer_cast<arrow::Int64Array>(rows->GetColumnByName("deal_id"));
-      if (!ids || ids->null_count())
-        throw InputError("invalid source deal IDs");
-      int64_t first = -1, count = 0;
-      // The legacy planner writes consecutive source rows into each ID file.
-      for (int64_t i = 0; i < ids->length(); ++i) {
-        if (!selected.erase(ids->Value(i)))
-          continue;
-        if (first < 0)
-          first = i;
-        if (i != first + count)
-          throw InputError("non-contiguous legacy batch");
-        ++count;
-      }
-      if (!count)
-        continue;
-      rows = rows->Slice(first, count);
-    }
     if (rows->num_rows() > task.deal_count - deal_count)
       throw InputError("decoded more deals than declared");
     DealBatch input(std::move(rows));
@@ -144,8 +99,6 @@ bool Pipeline::run(Task task, const std::atomic<bool> &stopping, int threads,
                   progress);
   }
 
-  if (!selected.empty())
-    throw InputError("missing legacy deal IDs");
   const auto commit = Clock::now();
   store->commit(task, deal_count);
   if (config_.timings) {

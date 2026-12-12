@@ -38,7 +38,6 @@ struct DealsReader {
 class ParquetSource final : public SnapshotSource {
 public:
   ParquetSource(S3Config config, int64_t footer_cache_bytes);
-  void pin(ObjectRevision &object) override;
   NextBatch read(const Task &task, const std::vector<std::string> &columns, int64_t rows,
                  int64_t prebuffer, arrow::MemoryPool *pool) override {
     auto cursor = std::make_shared<DealsReader>(open_deals(task, columns, rows, prebuffer, pool));

@@ -38,7 +38,6 @@ struct Task {
   int32_t first_row_group;
   int32_t row_group_count;
   int64_t deal_count;
-  std::string ids_uri;
 };
 
 } // namespace service

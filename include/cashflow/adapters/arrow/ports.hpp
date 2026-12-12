@@ -15,7 +15,6 @@ namespace service {
 using NextBatch = std::function<std::shared_ptr<arrow::RecordBatch>()>;
 struct SnapshotSource {
   virtual ~SnapshotSource() = default;
-  virtual void pin(ObjectRevision &) = 0;
   virtual NextBatch read(const Task &, const std::vector<std::string> &, int64_t, int64_t,
                          arrow::MemoryPool *) = 0;
   virtual std::shared_ptr<arrow::Table> read_curves(const ObjectRevision &,
