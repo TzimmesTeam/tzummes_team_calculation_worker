@@ -31,7 +31,7 @@ jobs:
           path: deps/control-plane
           persist-credentials: false
           token: ${{ secrets.ZIMMES_REPO_READ_TOKEN || github.token }}
-      - run: sudo apt-get update && sudo apt-get install -y libnats-dev libpq-dev libcurl4-openssl-dev nlohmann-json3-dev
+      - run: sudo apt-get update && sudo apt-get install -y libprotobuf-dev protobuf-compiler libnats-dev libpq-dev libcurl4-openssl-dev nlohmann-json3-dev
       - name: Release build and integration tests
         run: |
           arrow=$(python -c 'from pathlib import Path; import pyarrow; print(Path(pyarrow.__file__).parent)')

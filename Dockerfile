@@ -1,12 +1,13 @@
 ARG BUILD_IMAGE=python:3.13-slim-bookworm
 FROM ${BUILD_IMAGE} AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates cmake g++ make pkg-config libcurl4-openssl-dev libnats-dev libpq-dev nlohmann-json3-dev \
+    ca-certificates cmake g++ make pkg-config libcurl4-openssl-dev libprotobuf-dev protobuf-compiler libnats-dev libpq-dev nlohmann-json3-dev \
     && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir --no-deps pyarrow==26.0.1
 WORKDIR /src
 COPY tzummes_team_calculation_worker/CMakeLists.txt tzummes_team_calculation_worker/
 COPY tzummes_team_calculation_worker/cmake tzummes_team_calculation_worker/cmake/
+COPY tzummes_team_calculation_worker/contracts tzummes_team_calculation_worker/contracts/
 COPY tzummes_team_calculation_worker/tools/rates.json tzummes_team_calculation_worker/tools/rates_to_yaff.cpp tzummes_team_calculation_worker/tools/
 COPY tzummes_team_calculation_worker/include tzummes_team_calculation_worker/include/
 COPY tzummes_team_pv_worker/CMakeLists.txt tzummes_team_pv_worker/
@@ -21,7 +22,7 @@ RUN cmake -S tzummes_team_calculation_worker -B /build -DCMAKE_BUILD_TYPE=Releas
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libcurl4 libgomp1 libnats3.4 libpq5 libstdc++6 \
+    ca-certificates libcurl4 libgomp1 libprotobuf32 libnats3.4 libpq5 libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /usr/local/lib/python3.13/site-packages/pyarrow/libarrow.so.* /usr/local/lib/

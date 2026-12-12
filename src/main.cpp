@@ -139,10 +139,12 @@ int main() {
                                   return std::make_unique<service::ResultStore>(dsn, timeout);
                                 },
                                 (bytes - footer_cache) / slots, rows, mode, io_report});
+    const bool protobuf = env("NATS_PROTOBUF") == "true";
     service::Broker broker({env("NATS_URL", "nats://nats:4222"),
                             env("NATS_STREAM", "CONTROL_PLANE"), env("NATS_PREFIX", "calc"),
-                            env("NATS_CONSUMER", "cashflow-v2"), ack_wait,
-                            env("WORKER_LEGACY") == "true", env("WORKER_TEST_DROP_ACK") == "true"});
+                            env("NATS_CONSUMER", protobuf ? "cashflow-v3" : "cashflow-v2"),
+                            ack_wait, env("WORKER_LEGACY") == "true",
+                            env("WORKER_TEST_DROP_ACK") == "true", protobuf});
 
     std::atomic<bool> failed{false};
     std::vector<std::jthread> workers;

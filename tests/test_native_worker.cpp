@@ -1,3 +1,4 @@
+#include "cashflow.pb.h"
 #include "cashflow/adapters/arrow/cashflow_arrow.hpp"
 #include "cashflow/adapters/nats/task_contract.hpp"
 
@@ -109,4 +110,46 @@ TEST(NativeWorker, ReadsSharedV2TaskAndRejectsUnpinnedRevision) {
 TEST(NativeWorker, RejectsDifferentReportDate) {
   service::DealBatch rows(simple_deal());
   EXPECT_THROW(service::calculate_deals(rows, 0, 1, Rates{}, 1, 1000, 0), service::InputError);
+}
+
+TEST(NativeWorker, ProtobufRequiresExplicitGroupAndPinnedSource) {
+  zimmes::cashflow::v3::Task message;
+  message.set_task_id("80f674cc-5f0f-5221-b532-a6c8aa569e70");
+  message.set_run_id("9634caf7-c33d-57ff-ba6e-ae1d4f0205ca");
+  message.set_batch_id("e3caf07a-30ef-58d4-bedc-637fed6238aa");
+  message.set_attempt(1);
+  message.set_snapshot_id("snapshot");
+  message.set_portfolio_id("portfolio");
+  message.set_report_dttm("2026-11-16");
+  message.mutable_source()->set_uri("s3://curated/source");
+  message.mutable_source()->set_version_id("v1");
+  message.mutable_curves()->set_uri("s3://curated/curves");
+  message.mutable_curves()->set_etag("etag");
+  message.set_source_size_bytes(2048);
+  message.set_deal_count(4);
+  message.set_row_group_count(2);
+  std::string id;
+  auto parse = [&] { return service::parse_proto_task(message.SerializeAsString(), "v2.1", id); };
+  EXPECT_THROW(parse(), service::InputError);
+  EXPECT_EQ(id, message.task_id());
+  message.set_first_row_group(0);
+  EXPECT_EQ(parse().deal_count, 4);
+  message.set_first_row_group(INT32_MAX);
+  EXPECT_THROW(parse(), service::InputError);
+  message.set_first_row_group(0);
+  message.mutable_source()->clear_version_id();
+  EXPECT_THROW(parse(), service::InputError);
+}
+
+TEST(NativeWorker, ProtobufEventsHaveExclusivePayloads) {
+  namespace pb = zimmes::cashflow::v3;
+  pb::WorkerEvent event;
+  ASSERT_TRUE(event.ParseFromString(service::proto_progress("id", 0)));
+  EXPECT_TRUE(event.progress().has_processed_deals());
+  ASSERT_TRUE(event.ParseFromString(service::proto_event("id")));
+  EXPECT_TRUE(event.has_success());
+  ASSERT_TRUE(event.ParseFromString(service::proto_event("id", "deal_too_large", "limit")));
+  EXPECT_EQ(event.failure().code(), pb::ERROR_CODE_DEAL_TOO_LARGE);
+  EXPECT_EQ(event.failure().message(), "limit");
+  EXPECT_FALSE(event.has_success());
 }

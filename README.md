@@ -1,6 +1,17 @@
 # Расчётный воркер Cashflow и PV
 
-## Нативный воркер v2
+## Нативный воркер Cashflow
+
+Основной стенд задаёт `NATS_PROTOBUF=true`. Воркер читает бинарные задачи
+из `calc.cashflow.v3.tasks` через durable `cashflow-v3` и пишет события в
+`calc.cashflow.v3.events`. CMake генерирует код в каталоге сборки из
+[локальной копии схемы](contracts/cashflow.proto). Источник схемы находится в
+`infrastructure/contracts`. Обновление выполняется командой `make contracts`
+в Infrastructure. YaFF используется локально для ставок.
+
+### Совместимость с JSON v2
+
+При запуске вне Compose без `NATS_PROTOBUF=true` используются следующие правила.
 
 Один C++-процесс читает закреплённый Parquet из S3, передаёт денежные потоки в PV через Arrow и записывает оба результата в PostgreSQL. Формулы берутся из существующих ядер. Cashflow сохраняет прежнюю точность в шесть знаков, PV — восемь. Для нескольких потоков одного типа и даты используется стабильный `flow_seq`.
 
@@ -28,7 +39,7 @@ Dockerfile собирается из общего корня, где наход�
 | `WORKER_FULL_READ` | При `true` читает вход целиком для сравнения с диапазонным чтением |
 | `WORKER_PV_MODE` | `auto`, `scalar` или `simd`. Принудительный SIMD требует поддержки CPU |
 
-Версия контракта остаётся 2. Движок v2.1 проверяет дату каждой строки, делит ACT/ACT ISDA на границах лет и возвращает дни отдельного периода. Событие `progress` с `processed_deals` сообщает о старте и продвижении попытки. При ошибках `invalid_input` и `deal_too_large` Control Plane завершает расчёт. Бюджет ограничивает буферы и графики, полный RSS включает также библиотеки, стеки и аллокаторы.
+Версия плана в БД остаётся 2. Движок v2.1 проверяет дату каждой строки, делит ACT/ACT ISDA на границах лет и возвращает дни отдельного периода. Событие `progress` с `processed_deals` сообщает о старте и продвижении попытки. При ошибках `invalid_input` и `deal_too_large` Control Plane завершает расчёт. Бюджет ограничивает буферы и графики, полный RSS включает также библиотеки, стеки и аллокаторы.
 
 ## Структура
 
@@ -53,7 +64,7 @@ cmake --build build --parallel 2
 ctest --test-dir build --output-on-failure --no-tests=error
 ```
 
-Сервис использует библиотеку PV из соседнего репозитория и тестовую задачу из Control Plane. Для полной сборки нужны PyArrow 26.0.1, libcurl, libpq, libnats, OpenMP, nlohmann-json и YaFF. Точные зависимости указаны в [CI](.github/workflows/build.yml).
+Сервис использует библиотеку PV из соседнего репозитория и тестовую задачу из Control Plane. Для полной сборки нужны PyArrow 26.0.1, libcurl, libpq, libnats, protoc и libprotobuf-dev версии 3.15 или новее, OpenMP, nlohmann-json и YaFF. Точные зависимости указаны в [CI](.github/workflows/build.yml).
 
 ```bash
 arrow=$(python -c 'from pathlib import Path; import pyarrow; print(Path(pyarrow.__file__).parent)')
