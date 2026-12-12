@@ -1,100 +1,177 @@
+#include "cashflow/adapters/arrow/pipeline.hpp"
+#include "cashflow/adapters/postgres/result_store.hpp"
+#include "cashflow/adapters/s3/parquet_source.hpp"
+#include "cashflow/adapters/rates/yaff_rate_source.hpp"
+
+#include <curl/curl.h>
+#include "cashflow/adapters/nats/broker.hpp"
+
 #include <algorithm>
-#include <atomic>
+#include <charconv>
+#include <chrono>
+
+#include <csignal>
 #include <cstdlib>
-#include <filesystem>
 #include <iostream>
-#include <memory>
-#include <stdexcept>
-#include <string>
+#include <syncstream>
 #include <thread>
-#include <vector>
 
-#include "calc.hpp"
-#include "core/util.hpp"
-#include "file_rate_source.hpp"
-#include "io/output.hpp"
-#include "parse/parse.hpp"
-#include "rates.hpp"
-
-namespace fs = std::filesystem;
+#if defined(__linux__)
+#include <pthread.h>
+#include <sched.h>
+#endif
 
 namespace {
 
-    unsigned resolve_threads() {
-        if (const char* env = std::getenv("CALC_THREADS")) {
-            char* end = nullptr;
-            long v = std::strtol(env, &end, 10);
-            if (end != env && v > 0 && v <= 4096)
-                return static_cast<unsigned>(v);
-        }
-        return std::max(1u, std::thread::hardware_concurrency());
-    }
+std::atomic<bool> stopping{false};
+static_assert(std::atomic<bool>::is_always_lock_free);
+
+void stop(int) { stopping.store(true); }
+
+std::string env(const char *name, const char *fallback = "") {
+  const char *value = std::getenv(name);
+  return value && *value ? value : fallback;
+}
+
+std::string required(const char *name) {
+  auto value = env(name);
+  if (value.empty())
+    throw std::runtime_error(std::string("missing ") + name);
+  return value;
+}
+
+int64_t numeric(const char *name, int64_t fallback, int64_t min, int64_t max) {
+  const auto text = env(name);
+  if (text.empty())
+    return fallback;
+  int64_t value = 0;
+  auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+  if (error != std::errc{} || end != text.data() + text.size() || value < min || value > max)
+    throw std::runtime_error(std::string("invalid ") + name);
+  return value;
+}
+
+std::vector<int> allowed_cpus() {
+#if defined(__linux__)
+  cpu_set_t mask;
+  CPU_ZERO(&mask);
+  if (sched_getaffinity(0, sizeof mask, &mask) != 0)
+    throw std::runtime_error("cannot get worker CPU affinity");
+  std::vector<int> result;
+  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
+    if (CPU_ISSET(cpu, &mask))
+      result.push_back(cpu);
+  return result;
+#else
+  throw std::runtime_error("WORKER_PIN_THREADS requires Linux");
+#endif
+}
+
+void pin_slot(const std::vector<int> &cpus, int first, int threads) {
+#if defined(__linux__)
+  cpu_set_t mask;
+  CPU_ZERO(&mask);
+  for (int cpu = first; cpu < first + threads; ++cpu)
+    CPU_SET(cpus[cpu], &mask);
+  if (pthread_setaffinity_np(pthread_self(), sizeof mask, &mask) != 0)
+    throw std::runtime_error("cannot pin worker slot to its reserved CPUs");
+#endif
+}
 
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc > 2)
-        return 2;
+int main() {
+  std::signal(SIGINT, stop);
+  std::signal(SIGTERM, stop);
+  try {
+    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)
+      throw std::runtime_error("curl initialization failed");
+    struct Cleanup {
+      ~Cleanup() { curl_global_cleanup(); }
+    } cleanup;
 
-    const fs::path exeDir = fs::absolute(argv[0]).parent_path();
-    const fs::path outDir = argc == 2 ? fs::path(argv[1]) : exeDir / "result";
+    auto endpoint = required("S3_ENDPOINT");
+    while (endpoint.ends_with('/'))
+      endpoint.pop_back();
+    if (!endpoint.starts_with("https://") && !endpoint.starts_with("http://"))
+      throw std::runtime_error("S3_ENDPOINT must use HTTP or HTTPS");
 
-    Rates rates;
-    try {
-        std::unique_ptr<RateSource> source =
-            std::make_unique<JsonFileRateSource>(exeDir / "rates.json");
-        rates = source->load();
-    }
-    catch (const std::exception& e) {
-        std::cerr << "load rates: " << e.what() << "\n";
-        return 1;
-    }
+    const auto threads = numeric("WORKER_THREADS", 4, 1, 256);
+    const auto slots = numeric("WORKER_MAX_ACTIVE", std::min<int64_t>(2, threads), 1, threads);
+    const auto bytes = numeric("WORKER_MEMORY_BYTES", 256LL << 20, slots * (16LL << 20), 1LL << 40);
+    const auto rows = numeric("WORKER_BATCH_ROWS", 64, 1, 4096);
+    const auto timeout = numeric("WORKER_DB_TIMEOUT_MS", 300000, 1000, 3600000);
+    const auto ack_wait = numeric("WORKER_ACK_WAIT_MS", 60000, 3000, 3600000);
+    const auto pause = numeric("WORKER_TEST_PAUSE_BEFORE_PUBLISH_MS", 0, 0, 60000);
+    const auto engine = env("WORKER_ENGINE_VERSION", "v2.1");
+    const auto io_report = env("WORKER_BASELINE_IO") == "true";
+    const auto pin = env("WORKER_PIN_THREADS") == "true";
+    const auto cpus = pin ? allowed_cpus() : std::vector<int>{};
+    if (pin && static_cast<int64_t>(cpus.size()) < threads)
+      throw std::runtime_error("WORKER_THREADS exceeds the allowed CPU set");
+    const auto footer_cache = numeric("WORKER_FOOTER_CACHE_BYTES", 8LL << 20, 0, 1LL << 30);
+    const auto read_timeout = numeric("WORKER_S3_TIMEOUT_MS", 30000, 1000, 300000);
 
-    std::error_code ec;
-    fs::create_directories(outDir, ec);
+    const auto json_override = env("RATES_FILE");
+    const auto rates_json = json_override.empty() ? "/app/rates.json" : json_override;
+    const auto rates_cache = env("RATES_YAFF_FILE", json_override.empty() ? "/app/rates.yaff" : "");
+    std::string cache_error;
+    const Rates rates = service::LoadWorkerRates(rates_json, rates_cache, &cache_error);
+    if (!cache_error.empty())
+      std::cerr << "rates cache: " << cache_error << '\n';
+    if (footer_cache >= bytes)
+      throw std::runtime_error("footer cache exhausts worker memory budget");
+    service::ParquetSource source({endpoint, env("AWS_REGION", "us-east-1"),
+                                   required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY"),
+                                   env("AWS_SESSION_TOKEN"), static_cast<long>(read_timeout),
+                                   env("WORKER_FULL_READ") == "true"},
+                                  footer_cache);
+    const auto modeName = env("WORKER_PV_MODE", "auto");
+    auto mode = pv::DiscountMode::kAuto;
+    if (modeName == "scalar")
+      mode = pv::DiscountMode::kScalar;
+    else if (modeName == "simd" && pv::HasSimd())
+      mode = pv::DiscountMode::kSimd;
+    else if (modeName != "auto")
+      throw std::runtime_error("invalid or unsupported WORKER_PV_MODE");
+    service::Pipeline pipeline(source, rates,
+                               {[dsn = required("DB_DSN"), timeout] {
+                                  return std::make_unique<service::ResultStore>(dsn, timeout);
+                                },
+                                (bytes - footer_cache) / slots, rows, mode, io_report});
+    service::Broker broker({env("NATS_URL", "nats://nats:4222"),
+                            env("NATS_STREAM", "CONTROL_PLANE"), env("NATS_PREFIX", "calc"),
+                            env("NATS_CONSUMER", "cashflow-v2"), ack_wait,
+                            env("WORKER_LEGACY") == "true", env("WORKER_TEST_DROP_ACK") == "true"});
 
-    std::vector<std::string> lines;
-    std::string line;
-    while (std::getline(std::cin, line)) {
-        line = util::trim(line);
-        if (!line.empty() && line[0] != '#')
-            lines.push_back(line);
-    }
-
-    std::atomic<size_t> next{ 0 };
-    auto work = [&] {
-        for (size_t i = next++; i < lines.size(); i = next++) {
-            const fs::path target = outDir / "result.json";
-            long long id = -1;
-            try {
-                DealIn d = parse_deal(util::split(lines[i], ';'));
-                id = d.id;
-                auto flows = calculate(d, rates);
-                if (flows.empty()) {
-                    write_err(target, id, "no flows produced");
-                }
-                else {
-                    write_ok(target, id, flows);
-                }
-            }
-            catch (const std::exception& e) {
-                write_err(target, id,
-                    "line " + std::to_string(i + 1) + ": " + e.what());
-            }
-            catch (...) {
-                write_err(target, id,
-                    "line " + std::to_string(i + 1) + ": unknown exception");
-            }
+    std::atomic<bool> failed{false};
+    std::vector<std::jthread> workers;
+    for (int i = 0, first_cpu = 0; i < slots; ++i) {
+      const auto slot_threads = static_cast<int>(threads / slots + (i < threads % slots));
+      workers.emplace_back([&, first_cpu, slot_threads] {
+        try {
+          if (pin)
+            pin_slot(cpus, first_cpu, slot_threads);
+          auto execute = [&](service::Task task, const service::ReportProgress &report) {
+            return pipeline.run(std::move(task), stopping, slot_threads, report);
+          };
+          broker.consume(execute, engine, std::chrono::milliseconds(pause), stopping, [&] {
+            if (io_report)
+              std::osyncstream(std::clog) << "S3 totals requests=" << source.requests()
+                                          << " bytes=" << source.bytes() << '\n';
+          });
+        } catch (const std::exception &error) {
+          std::osyncstream(std::cerr) << error.what() << '\n';
+          failed.store(true);
+          stopping.store(true);
         }
-        };
-
-    const unsigned threads = resolve_threads();
-    std::vector<std::thread> pool;
-    pool.reserve(threads);
-    for (unsigned t = 0; t < threads; ++t)
-        pool.emplace_back(work);
-    for (auto& t : pool)
-        t.join();
-
-    return 0;
+      });
+      first_cpu += slot_threads;
+    }
+    workers.clear();
+    return failed.load() ? 1 : 0;
+  } catch (const std::exception &error) {
+    std::cerr << "cashflow-v2: " << error.what() << '\n';
+    return 1;
+  }
 }

@@ -1,0 +1,39 @@
+name: build
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install pyarrow==26.0.1
+      - uses: actions/checkout@v4
+        with:
+          repository: TzimmesTeam/tzummes_team_pv_worker
+          path: deps/pv
+          persist-credentials: false
+          token: ${{ secrets.ZIMMES_REPO_READ_TOKEN || github.token }}
+      - uses: actions/checkout@v4
+        with:
+          repository: TzimmesTeam/control-plane
+          path: deps/control-plane
+          persist-credentials: false
+          token: ${{ secrets.ZIMMES_REPO_READ_TOKEN || github.token }}
+      - run: sudo apt-get update && sudo apt-get install -y libnats-dev libpq-dev libcurl4-openssl-dev nlohmann-json3-dev
+      - name: Release build and integration tests
+        run: |
+          arrow=$(python -c 'from pathlib import Path; import pyarrow; print(Path(pyarrow.__file__).parent)')
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_WORKER_SERVICE=ON -DPV_SOURCE_DIR="$PWD/deps/pv" -DTASK_FIXTURE="$PWD/deps/control-plane/testdata/task_v2.json" -DARROW_ROOT="$arrow"
+          cmake --build build --parallel 2
+          ctest --test-dir build -N | grep -F "NativeWorker."
+          ctest --test-dir build --output-on-failure --timeout 120 --no-tests=error
