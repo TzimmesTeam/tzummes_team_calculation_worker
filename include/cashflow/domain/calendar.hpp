@@ -4,7 +4,7 @@
 namespace cashflow::calendar {
 struct Step {
   Day from;
-  double rate;
+  double rate{};
 };
 Day add_months(Day d, int months, int dayOfMonth = 0);
 Day shift_day(Day d, const Period &p);

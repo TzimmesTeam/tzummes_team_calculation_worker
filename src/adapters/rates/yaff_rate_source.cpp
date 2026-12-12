@@ -33,14 +33,16 @@ public:
   }
 
   Rates Decode() const {
-    const auto root_position = Target(0, 0, sizeof(yaff::Offset), SnapshotLayout::LIMIT);
+    const auto root_position =
+        Target(0, {.field = 0, .minimum = sizeof(yaff::Offset), .size = SnapshotLayout::LIMIT});
     const auto &root = yaff::ReadMessage<Snapshot>(bytes_.data());
     if (root.ReadValue<std::uint32_t>(1, 0) != kFormatV1)
       Invalid("unknown format version");
     if (Read<yaff::Offset>(root_position + SnapshotLayout::FLAT_OFFSETS[1]) == 0)
       return {};
-    const auto index_position = Target(root_position, SnapshotLayout::FLAT_OFFSETS[1],
-                                       SnapshotLayout::LIMIT, sizeof(std::uint32_t));
+    const auto index_position = Target(root_position, {.field = SnapshotLayout::FLAT_OFFSETS[1],
+                                                       .minimum = SnapshotLayout::LIMIT,
+                                                       .size = sizeof(std::uint32_t)});
     const auto series_count = ArraySize(index_position, sizeof(yaff::Offset));
     const auto *index = root.ReadLayout<SeriesArray>(2);
     const auto entries = index_position + sizeof(std::uint32_t);
@@ -48,14 +50,18 @@ public:
     Rates rates;
     std::string_view previous_code;
     for (std::size_t i = 0; i < series_count; ++i) {
-      const auto position =
-          Target(entries, i * sizeof(yaff::Offset), index_size, SeriesLayout::LIMIT);
-      const auto code_position = Target(position, SeriesLayout::FLAT_OFFSETS[0],
-                                        SeriesLayout::LIMIT, sizeof(std::uint32_t));
-      const auto day_position = Target(position, SeriesLayout::FLAT_OFFSETS[1], SeriesLayout::LIMIT,
-                                       sizeof(std::uint32_t));
-      const auto rate_position = Target(position, SeriesLayout::FLAT_OFFSETS[2],
-                                        SeriesLayout::LIMIT, sizeof(std::uint32_t));
+      const auto position = Target(
+          entries,
+          {.field = i * sizeof(yaff::Offset), .minimum = index_size, .size = SeriesLayout::LIMIT});
+      const auto code_position = Target(position, {.field = SeriesLayout::FLAT_OFFSETS[0],
+                                                   .minimum = SeriesLayout::LIMIT,
+                                                   .size = sizeof(std::uint32_t)});
+      const auto day_position = Target(position, {.field = SeriesLayout::FLAT_OFFSETS[1],
+                                                  .minimum = SeriesLayout::LIMIT,
+                                                  .size = sizeof(std::uint32_t)});
+      const auto rate_position = Target(position, {.field = SeriesLayout::FLAT_OFFSETS[2],
+                                                   .minimum = SeriesLayout::LIMIT,
+                                                   .size = sizeof(std::uint32_t)});
       const auto code_size = ArraySize(code_position, 1);
       const auto terminator = code_position + sizeof(std::uint32_t) + code_size;
       if (Read<char>(terminator) != '\0')
@@ -100,8 +106,11 @@ private:
     return yaff::ReadValue<T>(bytes_.data() + position);
   }
 
-  std::size_t Target(std::size_t base, std::size_t field, std::size_t minimum,
-                     std::size_t target_size) const {
+  struct TargetLayout {
+    std::size_t field, minimum, size;
+  };
+  std::size_t Target(std::size_t base, TargetLayout layout) const {
+    const auto [field, minimum, target_size] = layout;
     const auto offset = Read<yaff::Offset>(base + field);
     if (offset < minimum || offset > bytes_.size() - base)
       Invalid("offset outside buffer");
@@ -157,7 +166,8 @@ void WriteYaffRates(const Rates &rates, const std::filesystem::path &file) {
   serializer.Finish(yaff::InternalOffset<Snapshot>(serializer.FinishFixedMessage()));
 
   std::ofstream output(file, std::ios::binary | std::ios::trunc);
-  output.write(reinterpret_cast<const char *>(serializer.Data()), serializer.Size());
+  output.write(reinterpret_cast<const char *>(serializer.Data()),
+               static_cast<std::streamsize>(serializer.Size()));
   output.close();
   if (!output)
     throw std::runtime_error("Writing YaFF rates " + file.string());

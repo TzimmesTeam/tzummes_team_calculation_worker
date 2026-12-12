@@ -148,14 +148,14 @@ private:
           std::this_thread::sleep_for(pause);
         event = proto_event(task_id);
       } catch (const service::BlockTooLarge &error) {
-        event = proto_event(task_id, "deal_too_large", error.what());
+        event = proto_event(task_id, {.code = "deal_too_large", .message = error.what()});
       } catch (const InputError &error) {
         if (task_id.empty()) {
           progress.reset();
           natsMsg_Term(msg, nullptr);
           return;
         }
-        event = proto_event(task_id, "invalid_input", error.what());
+        event = proto_event(task_id, {.code = "invalid_input", .message = error.what()});
       }
       publish(event);
       progress.reset();

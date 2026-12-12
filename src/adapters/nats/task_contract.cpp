@@ -47,7 +47,7 @@ namespace wire = zimmes::cashflow::v3;
 Task parse_proto_task(std::string_view body, std::string_view engine_version,
                       std::string &task_id) {
   wire::Task input;
-  if (body.size() > 1024 * 1024 ||
+  if (body.size() > 1024UL * 1024 ||
       !input.ParseFromArray(body.data(), static_cast<int>(body.size())))
     throw InputError("invalid protobuf task");
   uuid_bytes(input.task_id());
@@ -93,7 +93,8 @@ std::string proto_progress(std::string_view id, int64_t completed) {
   return event.SerializeAsString();
 }
 
-std::string proto_event(std::string_view id, std::string_view code, std::string_view message) {
+std::string proto_event(std::string_view id, WorkerFailure error) {
+  auto [code, message] = error;
   wire::WorkerEvent event;
   event.set_task_id(std::string(id));
   if (code.empty()) {

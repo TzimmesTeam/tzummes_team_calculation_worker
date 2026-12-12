@@ -29,6 +29,8 @@ static_assert(std::atomic<bool>::is_always_lock_free);
 void stop(int) { stopping.store(true); }
 
 std::string env(const char *name, const char *fallback = "") {
+  // Environment is read only during startup, before worker threads exist.
+  // NOLINTNEXTLINE(concurrency-mt-unsafe)
   const char *value = std::getenv(name);
   return value && *value ? value : fallback;
 }
@@ -40,7 +42,11 @@ std::string required(const char *name) {
   return value;
 }
 
-int64_t numeric(const char *name, int64_t fallback, int64_t min, int64_t max) {
+struct Range {
+  int64_t min, max;
+};
+int64_t numeric(const char *name, int64_t fallback, Range range) {
+  const auto [min, max] = range;
   const auto text = env(name);
   if (text.empty())
     return fallback;
@@ -78,6 +84,36 @@ void pin_slot(const std::vector<int> &cpus, int first, int threads) {
 #endif
 }
 
+std::string s3_endpoint() {
+  auto endpoint = required("S3_ENDPOINT");
+  while (endpoint.ends_with('/'))
+    endpoint.pop_back();
+  if (!endpoint.starts_with("https://") && !endpoint.starts_with("http://"))
+    throw std::runtime_error("S3_ENDPOINT must use HTTP or HTTPS");
+
+  return endpoint;
+}
+pv::DiscountMode discount_mode() {
+  const auto modeName = env("WORKER_PV_MODE", "auto");
+  auto mode = pv::DiscountMode::kAuto;
+  if (modeName == "scalar")
+    mode = pv::DiscountMode::kScalar;
+  else if (modeName == "simd" && pv::HasSimd())
+    mode = pv::DiscountMode::kSimd;
+  else if (modeName != "auto")
+    throw std::runtime_error("invalid or unsupported WORKER_PV_MODE");
+  return mode;
+}
+Rates load_rates() {
+  const auto json_override = env("RATES_FILE");
+  const auto rates_json = json_override.empty() ? "/app/rates.json" : json_override;
+  const auto rates_cache = env("RATES_YAFF_FILE", json_override.empty() ? "/app/rates.yaff" : "");
+  std::string cache_error;
+  Rates rates = service::LoadWorkerRates(rates_json, rates_cache, &cache_error);
+  if (!cache_error.empty())
+    std::cerr << "rates cache: " << cache_error << '\n';
+  return rates;
+}
 } // namespace
 
 int main() {
@@ -90,35 +126,25 @@ int main() {
       ~Cleanup() { curl_global_cleanup(); }
     } cleanup;
 
-    auto endpoint = required("S3_ENDPOINT");
-    while (endpoint.ends_with('/'))
-      endpoint.pop_back();
-    if (!endpoint.starts_with("https://") && !endpoint.starts_with("http://"))
-      throw std::runtime_error("S3_ENDPOINT must use HTTP or HTTPS");
-
-    const auto threads = numeric("WORKER_THREADS", 4, 1, 256);
-    const auto slots = numeric("WORKER_MAX_ACTIVE", std::min<int64_t>(2, threads), 1, threads);
-    const auto bytes = numeric("WORKER_MEMORY_BYTES", 256LL << 20, slots * (16LL << 20), 1LL << 40);
-    const auto rows = numeric("WORKER_BATCH_ROWS", 64, 1, 4096);
-    const auto timeout = numeric("WORKER_DB_TIMEOUT_MS", 300000, 1000, 3600000);
-    const auto ack_wait = numeric("WORKER_ACK_WAIT_MS", 60000, 3000, 3600000);
-    const auto pause = numeric("WORKER_TEST_PAUSE_BEFORE_PUBLISH_MS", 0, 0, 60000);
+    const auto endpoint = s3_endpoint();
+    const auto threads = numeric("WORKER_THREADS", 4, {1, 256});
+    const auto slots = numeric("WORKER_MAX_ACTIVE", std::min<int64_t>(2, threads), {1, threads});
+    const auto bytes =
+        numeric("WORKER_MEMORY_BYTES", 256LL << 20, {slots * (16LL << 20), 1LL << 40});
+    const auto rows = numeric("WORKER_BATCH_ROWS", 64, {1, 4096});
+    const auto timeout = numeric("WORKER_DB_TIMEOUT_MS", 300000, {1000, 3600000});
+    const auto ack_wait = numeric("WORKER_ACK_WAIT_MS", 60000, {3000, 3600000});
+    const auto pause = numeric("WORKER_TEST_PAUSE_BEFORE_PUBLISH_MS", 0, {0, 60000});
     const auto engine = env("WORKER_ENGINE_VERSION", "v2.1");
     const auto io_report = env("WORKER_BASELINE_IO") == "true";
     const auto pin = env("WORKER_PIN_THREADS") == "true";
     const auto cpus = pin ? allowed_cpus() : std::vector<int>{};
     if (pin && static_cast<int64_t>(cpus.size()) < threads)
       throw std::runtime_error("WORKER_THREADS exceeds the allowed CPU set");
-    const auto footer_cache = numeric("WORKER_FOOTER_CACHE_BYTES", 8LL << 20, 0, 1LL << 30);
-    const auto read_timeout = numeric("WORKER_S3_TIMEOUT_MS", 30000, 1000, 300000);
+    const auto footer_cache = numeric("WORKER_FOOTER_CACHE_BYTES", 8LL << 20, {0, 1LL << 30});
+    const auto read_timeout = numeric("WORKER_S3_TIMEOUT_MS", 30000, {1000, 300000});
 
-    const auto json_override = env("RATES_FILE");
-    const auto rates_json = json_override.empty() ? "/app/rates.json" : json_override;
-    const auto rates_cache = env("RATES_YAFF_FILE", json_override.empty() ? "/app/rates.yaff" : "");
-    std::string cache_error;
-    const Rates rates = service::LoadWorkerRates(rates_json, rates_cache, &cache_error);
-    if (!cache_error.empty())
-      std::cerr << "rates cache: " << cache_error << '\n';
+    const auto rates = load_rates();
     if (footer_cache >= bytes)
       throw std::runtime_error("footer cache exhausts worker memory budget");
     service::ParquetSource source({endpoint, env("AWS_REGION", "us-east-1"),
@@ -126,14 +152,7 @@ int main() {
                                    env("AWS_SESSION_TOKEN"), static_cast<long>(read_timeout),
                                    env("WORKER_FULL_READ") == "true"},
                                   footer_cache);
-    const auto modeName = env("WORKER_PV_MODE", "auto");
-    auto mode = pv::DiscountMode::kAuto;
-    if (modeName == "scalar")
-      mode = pv::DiscountMode::kScalar;
-    else if (modeName == "simd" && pv::HasSimd())
-      mode = pv::DiscountMode::kSimd;
-    else if (modeName != "auto")
-      throw std::runtime_error("invalid or unsupported WORKER_PV_MODE");
+    const auto mode = discount_mode();
     service::Pipeline pipeline(source, rates,
                                {[dsn = required("DB_DSN"), timeout] {
                                   return std::make_unique<service::ResultStore>(dsn, timeout);

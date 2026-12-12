@@ -19,7 +19,7 @@ template <class Builder, class T> std::shared_ptr<arrow::Array> value(T item) {
 std::shared_ptr<arrow::RecordBatch> simple_deal() {
   using namespace std::chrono;
   const auto report = sys_days(year{2026} / 11 / 28).time_since_epoch().count() * 86400;
-  const auto maturity = report + 30 * 86400;
+  const auto maturity = report + 30LL * 86400;
   auto schema = arrow::schema({
       arrow::field("deal_id", arrow::int64()),
       arrow::field("report_dttm", arrow::int64()),
@@ -125,7 +125,8 @@ TEST(NativeWorker, ProtobufEventsHaveExclusivePayloads) {
   EXPECT_TRUE(event.progress().has_processed_deals());
   ASSERT_TRUE(event.ParseFromString(service::proto_event("id")));
   EXPECT_TRUE(event.has_success());
-  ASSERT_TRUE(event.ParseFromString(service::proto_event("id", "deal_too_large", "limit")));
+  ASSERT_TRUE(event.ParseFromString(
+      service::proto_event("id", {.code = "deal_too_large", .message = "limit"})));
   EXPECT_EQ(event.failure().code(), pb::ERROR_CODE_DEAL_TOO_LARGE);
   EXPECT_EQ(event.failure().message(), "limit");
   EXPECT_FALSE(event.has_success());

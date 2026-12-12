@@ -13,7 +13,7 @@
 namespace service {
 namespace {
 
-enum Field {
+enum Field : unsigned char {
   DealId,
   Report,
   Maturity,
@@ -63,8 +63,8 @@ enum Field {
 };
 
 struct FieldSpec {
-  const char *name;
-  arrow::Type::type type;
+  const char *name{};
+  arrow::Type::type type{};
   arrow::Type::type child = arrow::Type::NA;
 };
 
@@ -331,6 +331,18 @@ DealIn DealBatch::deal(int64_t row, std::size_t dateLimit) const {
   return d;
 }
 
+namespace {
+DealFlows calculate_one(const DealIn &deal, const Rates &rates, std::atomic<int64_t> &remaining,
+                        std::size_t dateLimit, std::optional<int32_t> report_days) {
+  if (report_days && deal.report.time_since_epoch().count() != *report_days)
+    throw InputError("report_dttm mismatch for deal " + std::to_string(deal.id));
+  auto flows = calculate(deal, rates, &remaining, dateLimit);
+  if (flows.empty())
+    throw InputError("no flows produced for deal " + std::to_string(deal.id));
+  return {deal.id, std::move(flows)};
+}
+} // namespace
+
 std::vector<DealFlows> calculate_deals(const DealBatch &batch, int64_t from, int64_t count,
                                        const Rates &rates, int threads, int64_t max_flows,
                                        std::optional<int32_t> report_days,
@@ -350,13 +362,8 @@ std::vector<DealFlows> calculate_deals(const DealBatch &batch, int64_t from, int
     if (failed.load(std::memory_order_relaxed))
       continue;
     try {
-      auto deal = batch.deal(from + i, dateLimit);
-      if (report_days && deal.report.time_since_epoch().count() != *report_days)
-        throw InputError("report_dttm mismatch for deal " + std::to_string(deal.id));
-      auto flows = calculate(deal, rates, &remaining, dateLimit);
-      if (flows.empty())
-        throw InputError("no flows produced for deal " + std::to_string(deal.id));
-      result[i] = {deal.id, std::move(flows)};
+      result[i] =
+          calculate_one(batch.deal(from + i, dateLimit), rates, remaining, dateLimit, report_days);
     } catch (const FlowLimitExceeded &error) {
       std::lock_guard lock(error_mutex);
       if (!failed.exchange(true, std::memory_order_relaxed))

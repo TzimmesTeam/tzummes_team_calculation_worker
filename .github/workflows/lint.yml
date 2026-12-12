@@ -30,3 +30,21 @@ jobs:
             echo 'Domain must not depend on application' >&2
             exit 1
           fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install clang-tidy==18.1.8 pyarrow==26.0.1
+      - uses: actions/checkout@v4
+        with:
+          repository: TzimmesTeam/tzummes_team_pv_worker
+          ref: 9f676db53d557f43fd0d216d24c852c69abd0095
+          path: deps/pv
+          persist-credentials: false
+          token: ${{ secrets.ZIMMES_REPO_READ_TOKEN || github.token }}
+      - run: sudo apt-get update && sudo apt-get install -y libprotobuf-dev protobuf-compiler libnats-dev libpq-dev libcurl4-openssl-dev
+      - name: Analyze production code and tests
+        run: |
+          arrow=$(python -c 'from pathlib import Path; import pyarrow; print(Path(pyarrow.__file__).parent)')
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DBUILD_WORKER_SERVICE=ON -DPV_SOURCE_DIR="$PWD/deps/pv" -DARROW_ROOT="$arrow"
+          cmake --build build --parallel 2 --target cashflow_wire
+          ./scripts/lint.sh build

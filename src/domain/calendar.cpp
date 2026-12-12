@@ -28,6 +28,8 @@ static int month_index(Day d) {
 
 // Keep the prior anchor without materializing the full history.
 std::vector<Day> series(const Rule &r, Day mat, Day report, std::size_t *remainingDates) {
+  if (!r.start)
+    throw std::invalid_argument("schedule start is required");
   const Day start = *r.start;
   const bool monthly = r.period.months != 0;
   const auto step = monthly ? r.period.months : r.period.days;

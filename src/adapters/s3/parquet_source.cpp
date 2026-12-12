@@ -41,9 +41,9 @@ std::string object_url(const S3Config &config, const ObjectRevision &object) {
   std::string_view path(object.uri);
   path.remove_prefix(5);
   const auto separator = path.find('/');
-  if (separator == path.npos || separator == 0 || separator + 1 == path.size() ||
+  if (separator == std::string_view::npos || separator == 0 || separator + 1 == path.size() ||
       path.substr(0, separator).find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.") !=
-          path.npos)
+          std::string_view::npos)
     throw InputError("invalid S3 bucket or key");
   auto url = config.endpoint + "/" + url_path(path, true);
   if (!object.version.empty())
@@ -86,13 +86,13 @@ size_t read_header(char *bytes, size_t size, size_t count, void *opaque) {
     const auto length = size * count;
     std::string_view text(bytes, length);
     const auto split = text.find(':');
-    if (split != text.npos) {
+    if (split != std::string_view::npos) {
       std::string name(text.substr(0, split));
       std::ranges::transform(name, name.begin(),
                              [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
       text.remove_prefix(split + 1);
       const auto first = text.find_first_not_of(" \t\r\n");
-      if (first != text.npos) {
+      if (first != std::string_view::npos) {
         text = text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
         if (name == "content-range")
           response.content_range = text;
@@ -120,7 +120,7 @@ public:
   }
 
   int64_t get(const std::string &url, const ObjectRevision &object, Response &response,
-              std::string range, bool head) {
+              const std::string &range, bool head) {
     CURL *curl = handle_.get();
     curl_easy_reset(curl);
     curl_slist *headers = nullptr;
@@ -204,7 +204,10 @@ public:
          std::atomic<uint64_t> &requests, std::atomic<uint64_t> &bytes,
          std::shared_ptr<std::exception_ptr> input_failure = {})
       : object_(std::move(object)), url_(object_url(config, object_)), request_(config),
-        pool_(pool), requests_(requests), bytes_(bytes), input_failure_(std::move(input_failure)) {
+        pool_(pool), requests_(requests), bytes_(bytes),
+        // Shared storage for deferred Arrow errors, not an exception to throw here.
+        // NOLINTNEXTLINE(bugprone-throw-keyword-missing)
+        input_failure_{std::move(input_failure)} {
     if (object_.size == 0) {
       Response response{nullptr, 0, 0, {}, {}, {}, false};
       ++requests_;
@@ -327,7 +330,7 @@ std::shared_ptr<parquet::FileMetaData> ParquetSource::footer(S3File &file,
       return get(std::move(result));
     };
     auto trailer = read(size - 8, 8);
-    if (std::memcmp(trailer->data() + 4, "PAR1", 4))
+    if (std::memcmp(trailer->data() + 4, "PAR1", 4) != 0)
       throw InputError("invalid parquet trailer");
     uint32_t length = 0;
     for (int i = 3; i >= 0; --i)
@@ -369,6 +372,42 @@ std::shared_ptr<parquet::FileMetaData> ParquetSource::footer(S3File &file,
   }
 }
 
+namespace {
+std::vector<int> validated_groups(const Task &task,
+                                  const std::shared_ptr<parquet::FileMetaData> &metadata) {
+  const auto end = task.first_row_group + task.row_group_count;
+  if (end > metadata->num_row_groups())
+    throw InputError("row group range exceeds source footer");
+  std::vector<int> groups(end - task.first_row_group);
+  std::iota(groups.begin(), groups.end(), task.first_row_group);
+  auto remaining = task.deal_count;
+  for (const auto i : groups) {
+    const auto rows = metadata->RowGroup(i)->num_rows();
+    if (rows < 0 || rows > remaining)
+      throw InputError("declared deal count differs from source footer");
+    remaining -= rows;
+  }
+  if (remaining)
+    throw InputError("declared deal count differs from source footer");
+
+  return groups;
+}
+std::vector<int> project_columns(const std::vector<std::string> &columns,
+                                 const std::shared_ptr<parquet::FileMetaData> &metadata) {
+  std::unordered_set<std::string> requested(columns.begin(), columns.end());
+  std::vector<int> projection;
+  for (int i = 0; i < metadata->schema()->num_columns(); ++i) {
+    const auto path = metadata->schema()->Column(i)->path();
+    const auto name = path->ToDotVector().front();
+    if (requested.contains(name))
+      projection.push_back(i);
+  }
+  if (projection.empty())
+    throw InputError("no calculation columns in source parquet");
+
+  return projection;
+}
+} // namespace
 DealsReader ParquetSource::open_deals(const Task &task, const std::vector<std::string> &columns,
                                       int64_t batch_size, int64_t prebuffer_limit,
                                       arrow::MemoryPool *pool) {
@@ -387,36 +426,12 @@ DealsReader ParquetSource::open_deals(const Task &task, const std::vector<std::s
     parquet::arrow::FileReaderBuilder builder;
     parquet::ReaderProperties reader_properties(pool);
     reader_properties.enable_buffered_stream();
-    reader_properties.set_buffer_size(64 * 1024);
+    reader_properties.set_buffer_size(64LL * 1024);
     check(builder.Open(input, reader_properties, metadata));
     if (!metadata)
       metadata = builder.raw_reader()->metadata();
-    const auto end = task.first_row_group + task.row_group_count;
-    if (end > metadata->num_row_groups())
-      throw InputError("row group range exceeds source footer");
-    std::vector<int> groups(end - task.first_row_group);
-    std::iota(groups.begin(), groups.end(), task.first_row_group);
-    auto remaining = task.deal_count;
-    for (const auto i : groups) {
-      const auto rows = metadata->RowGroup(i)->num_rows();
-      if (rows < 0 || rows > remaining)
-        throw InputError("declared deal count differs from source footer");
-      remaining -= rows;
-    }
-    if (remaining)
-      throw InputError("declared deal count differs from source footer");
-
-    std::unordered_set<std::string> requested(columns.begin(), columns.end());
-    std::vector<int> projection;
-    for (int i = 0; i < metadata->schema()->num_columns(); ++i) {
-      const auto path = metadata->schema()->Column(i)->path();
-      const auto name = path->ToDotVector().front();
-      if (requested.contains(name))
-        projection.push_back(i);
-    }
-    if (projection.empty())
-      throw InputError("no calculation columns in source parquet");
-
+    const auto groups = validated_groups(task, metadata);
+    const auto projection = project_columns(columns, metadata);
     // Let Arrow merge adjacent projected column ranges when their compressed
     // bytes fit in the reserved cache. Large tasks keep streaming by page.
     auto prebuffer_remaining = prebuffer_limit;

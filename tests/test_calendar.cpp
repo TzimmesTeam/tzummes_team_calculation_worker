@@ -71,3 +71,39 @@ TEST(Calendar, RgmUsesInterestCalendarOrMaturity) {
   EXPECT_EQ(flows[1].amount, 50);
   EXPECT_EQ(flows[3].amount, 50);
 }
+
+TEST(Calendar, MissingScheduleStartIsRejected) {
+  Rule monthly{};
+  monthly.period = period_from_code(1);
+  EXPECT_THROW(series(monthly, 2025y / January / 1, 2024y / January / 1), std::invalid_argument);
+}
+
+TEST(Calendar, SettlesSameDayPaymentsBeforeRepricing) {
+  DealIn deal;
+  deal.report = 2024y / January / 1;
+  deal.maturity = 2024y / March / 1;
+  deal.balance = 1000;
+  deal.disc = 2;
+  deal.day_conv = 3;
+  deal.rate_type = 2;
+  deal.base_indicator = "index";
+  deal.behavior = "PREPAYMENT_AUTO";
+  deal.int_rule = {deal.report, period_from_code(1), 0};
+  Rates rates;
+  rates.add("index", deal.report, .05);
+  rates.add("index", 2024y / February / 1, .08);
+  const auto flows = calculate(deal, rates);
+  ASSERT_GE(flows.size(), 4U);
+  EXPECT_EQ(flows[0].type, "interest");
+  EXPECT_DOUBLE_EQ(flows[0].amount, 50. * 31 / 365);
+  EXPECT_EQ(flows[1].type, "prepayment");
+  EXPECT_NEAR(flows[1].amount, 10, 1e-10);
+  EXPECT_EQ(flows[2].type, "principal");
+  EXPECT_DOUBLE_EQ(flows[2].amount, 495);
+  EXPECT_EQ(flows[3].type, "repricing");
+  EXPECT_DOUBLE_EQ(flows[3].amount, .08);
+  for (size_t i = 0; i < 4; ++i) {
+    EXPECT_EQ(flows[i].date, Day{2024y / February / 1});
+    EXPECT_DOUBLE_EQ(flows[i].balance_after, 495);
+  }
+}

@@ -36,7 +36,7 @@ Reply sql(PGconn *db, const char *query, ExecStatusType expected = PGRES_COMMAND
 class BinaryCopy {
 public:
   BinaryCopy(PGconn *db, const char *copy, const Task &task) : db_(db) {
-    buffer_.reserve(64 * 1024);
+    buffer_.reserve(64UL * 1024);
     ids_[0] = uuid_bytes(task.run_id);
     ids_[1] = uuid_bytes(task.batch_id);
     ids_[2] = uuid_bytes(task.task_id);
@@ -48,7 +48,7 @@ public:
   }
 
   void row(uint16_t fields, int64_t deal_id, int64_t flow_seq) {
-    if (buffer_.size() >= 64 * 1024)
+    if (buffer_.size() >= 64UL * 1024)
       flush();
     raw(fields);
     for (const auto &uuid : ids_) {
