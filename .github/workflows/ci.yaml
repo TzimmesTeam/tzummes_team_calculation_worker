@@ -1,50 +1,84 @@
-name: C++ CI
+name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
+    tags: ['v*']
   pull_request:
-    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  build-and-test:
+  inspect:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      release-title: ${{ steps.release.outputs.title }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Get changed C++ files
-        id: changed-files
-        uses: tj-actions/changed-files@v45
-        with:
-          files: |
-            **/*.cpp
-            **/*.cc
-            **/*.cxx
-            **/*.hpp
-            **/*.h
-            **/*.hh
-            **/*.hxx
-          separator: " "
-
-      - name: Install clang-format
-        if: steps.changed-files.outputs.any_changed == 'true'
-        run: pip install clang-format==18.1.8
-
-      - name: Check code style
-        if: steps.changed-files.outputs.any_changed == 'true'
+      - uses: actions/checkout@v4
+      - id: release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          echo "Checking: ${{ steps.changed-files.outputs.all_changed_files }}"
-          clang-format --dry-run --Werror \
-            ${{ steps.changed-files.outputs.all_changed_files }}
+          tag=$RELEASE_TAG
+          git fetch --no-tags --depth=1 origin "refs/tags/$tag:refs/tags/$tag"
+          if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+            echo "Unsupported release tag: $tag; use v1.2.3 or v1.2.3-rc.1" >&2
+            exit 1
+          fi
 
-      - name: Configure CMake
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+          if [[ $(git cat-file -t "refs/tags/$tag") != tag ]]; then
+            echo 'Release requires an annotated tag: git tag -a v1.2.3 -m "Release title"' >&2
+            exit 1
+          fi
+          title=$(git for-each-ref --format='%(contents:subject)' "refs/tags/$tag")
+          if [[ -z "${title//[[:space:]]/}" ]]; then
+            echo 'The annotated tag must have a non-empty message.' >&2
+            exit 1
+          fi
+          echo "title=$title" >> "$GITHUB_OUTPUT"
 
-      - name: Build
-        run: cmake --build build --parallel
+          notes="docs/release/$tag.md"
+          if [[ ! -f "$notes" ]] || ! LC_ALL=C grep -q '[^[:space:]]' "$notes"; then
+            echo "Missing or empty release notes: $notes" >&2
+            exit 1
+          fi
+          echo "Release $tag uses $notes from commit $(git rev-parse HEAD)."
 
-      - name: Run tests
-        run: ctest --test-dir build --output-on-failure --no-tests=error
+  lint:
+    uses: ./.github/workflows/lint.yml
+
+  test:
+    uses: ./.github/workflows/test.yml
+
+  build:
+    uses: ./.github/workflows/build.yml
+    secrets: inherit
+
+  container:
+    needs: [inspect, lint, test, build]
+    uses: ./.github/workflows/container.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      packages: write
+
+  release:
+    needs: [inspect, container]
+    if: startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/release.yml
+    with:
+      title: ${{ needs.inspect.outputs.release-title }}
+    permissions:
+      contents: write
