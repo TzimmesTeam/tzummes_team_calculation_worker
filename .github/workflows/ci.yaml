@@ -32,7 +32,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           tag=$RELEASE_TAG
-          git fetch --no-tags --depth=1 origin "refs/tags/$tag:refs/tags/$tag"
+          git fetch --no-tags --depth=1 origin "+refs/tags/$tag:refs/tags/$tag"
           if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
             echo "Unsupported release tag: $tag; use v1.2.3 or v1.2.3-rc.1" >&2
             exit 1
