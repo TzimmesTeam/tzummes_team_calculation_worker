@@ -1,4 +1,5 @@
 #include "cashflow/domain/calendar.hpp"
+#include "cashflow/domain/trace.hpp"
 #include <algorithm>
 namespace cashflow::calendar {
 using namespace std::chrono;
@@ -97,6 +98,9 @@ double accrue(const std::vector<Step> &steps, int convention, double balance, Da
     const auto basis = convention == 1 ? year_month_day{coupon_end.value_or(end)}.year() : year;
     const auto denominator = convention != 3 && basis.is_leap() ? 366. : 365.;
     const auto rate = next == steps.begin() ? steps.front().rate : std::prev(next)->rate;
+#ifdef CASHFLOW_TRACE
+    trace::interval(from, end, balance, rate, denominator);
+#endif
     sum += balance * rate * double((end - from).count()) / denominator;
     from = end;
     if (next != steps.end() && next->from == from)

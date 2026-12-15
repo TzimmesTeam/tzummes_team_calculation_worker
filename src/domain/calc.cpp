@@ -1,5 +1,6 @@
 #include "cashflow/domain/calendar.hpp"
 #include "cashflow/domain/calc.hpp"
+#include "cashflow/domain/trace.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -397,20 +398,34 @@ class Projection {
   // For ACT/ACT in MAI the denominator belongs to the coupon end year.
   // Intermediate subsidy and reset events do not change that denominator.
   Day coupon_end{};
+#ifdef CASHFLOW_TRACE
+  double previous_balance = deal.balance;
+  double previous_rate = plan.base_rate(plan.start);
+  double previous_sub_rate = deal.sub.present ? plan.sub_rate(plan.subsidy_anchor) : 0;
+#endif
   void advance(Day date) {
     if (date <= cursor)
       return;
+#ifdef CASHFLOW_TRACE
+    trace::leg = "interest";
+#endif
     const Day interest_from = std::max(cursor, plan.interest_anchor);
     if (date > interest_from) {
       const auto basis = deal.mai && deal.day_conv == 1 ? coupon_end : date;
       accrued_interest +=
           accrue(plan.base_steps, deal.day_conv, balance, interest_from, date, deal.mai, basis);
     }
+#ifdef CASHFLOW_TRACE
+    trace::leg = "principal_basis";
+#endif
     const Day principal_from = std::max(cursor, plan.principal_anchor);
     if (date > principal_from)
       principal_interest +=
           accrue(plan.base_steps, deal.day_conv, balance, principal_from, date, deal.mai);
     if (deal.sub.present) {
+#ifdef CASHFLOW_TRACE
+      trace::leg = "subsidy";
+#endif
       const Day subsidy_from = std::max(cursor, plan.subsidy_anchor);
       if (date > subsidy_from)
         accrued_subsidy +=
@@ -422,6 +437,18 @@ class Projection {
     // All deals in this block share one reservation, including parallel producers.
     if (remaining && remaining->fetch_sub(1, std::memory_order_relaxed) <= 0)
       throw FlowLimitExceeded("cashflow block exceeds its reserved bytes");
+#ifdef CASHFLOW_TRACE
+    auto &rate = (flow.type == "subsidy" || flow.type == "subsidy_repricing") ? previous_sub_rate
+                                                                              : previous_rate;
+    const auto old_rate = rate;
+    if (flow.type == "repricing" || flow.type == "subsidy_repricing")
+      rate = flow.amount;
+    std::cout << "event " << flows.size() << ' ' << flow.type << ' '
+              << flow.date.time_since_epoch().count() << ' ' << flow.days << ' ' << previous_balance
+              << ' ' << sign * balance << ' ' << old_rate << ' ' << rate << ' ' << flow.amount
+              << ' ' << annuity << '\n';
+    previous_balance = sign * balance;
+#endif
     flows.push_back(std::move(flow));
   }
 
