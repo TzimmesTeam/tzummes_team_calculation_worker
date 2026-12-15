@@ -147,8 +147,8 @@ TEST(Projection, AllInRateCountsIndexOnceAndDefaultsToContractualFlows) {
 TEST(Mai, PaymentDayBelongsToTheNewYear) {
   Day start = 2023y / December / 31;
   EXPECT_DOUBLE_EQ(accrue({{start, .1}}, 2, 36600, start, start + days{1}, true), 10);
-  EXPECT_DOUBLE_EQ(accrue({{start, .1}}, 1, 36500, start, start + days{1}, true,
-                          2025y / January / 1), 10);
+  EXPECT_DOUBLE_EQ(
+      accrue({{start, .1}}, 1, 36500, start, start + days{1}, true, 2025y / January / 1), 10);
 }
 
 namespace {

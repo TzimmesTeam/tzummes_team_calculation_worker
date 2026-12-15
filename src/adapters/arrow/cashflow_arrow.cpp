@@ -64,7 +64,10 @@ enum Field : unsigned char {
   CurrentRate,
   CurrentBase,
   IndexCoeff,
-  Capitalization, MaiAccount, PrepaymentDates, PrepaymentFractions
+  Capitalization,
+  MaiAccount,
+  PrepaymentDates,
+  PrepaymentFractions
 };
 
 struct FieldSpec {
@@ -267,8 +270,8 @@ int64_t DealBatch::id(int64_t row) const {
   return require(value<arrow::Int64Array>(columns_[DealId], row), DealId);
 }
 DealIn DealBatch::deal(int64_t row, std::size_t dateLimit) const {
-  for (auto field :
-       {PrepaymentDates, InterestDates, PrincipalDates, RepricingDates, RepricingRateDates, FixedRateDates}) {
+  for (auto field : {PrepaymentDates, InterestDates, PrincipalDates, RepricingDates,
+                     RepricingRateDates, FixedRateDates}) {
     if (!columns_[field] || columns_[field]->IsNull(row))
       continue;
     const auto n = static_cast<size_t>(
@@ -322,8 +325,8 @@ DealIn DealBatch::deal(int64_t row, std::size_t dateLimit) const {
   if (const auto *a = static_cast<const arrow::ListArray *>(columns_[PrepaymentFractions]);
       a && !a->IsNull(row) && size_t(a->value_length(row)) != d.prepayment_dates.size())
     throw InputError("prepayment dates and fractions must match");
-  d.prepayment_fractions = read_list<arrow::DoubleArray>(columns_[PrepaymentFractions], row,
-                                                         std::identity{});
+  d.prepayment_fractions =
+      read_list<arrow::DoubleArray>(columns_[PrepaymentFractions], row, std::identity{});
   d.rep_dates = dates(RepricingDates);
   d.rs_dates = dates(RepricingRateDates);
   d.rs_rates = read_list<arrow::DoubleArray>(columns_[RepricingRates], row, std::identity{});

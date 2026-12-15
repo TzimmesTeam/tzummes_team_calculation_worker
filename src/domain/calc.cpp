@@ -83,7 +83,14 @@ void validate_deal(const DealIn &deal) {
 }
 
 // Declaration order is settlement order within one day.
-enum class Kind : unsigned char { Interest, Principal, Prepayment, Repricing, Subsidy, SubsidyRepricing };
+enum class Kind : unsigned char {
+  Interest,
+  Principal,
+  Prepayment,
+  Repricing,
+  Subsidy,
+  SubsidyRepricing
+};
 struct Event {
   Day date;
   Kind kind;
@@ -147,8 +154,8 @@ class Schedule {
             close_at(series(deal.rep_rule, maturity, accrual_start, &schedule_limit), maturity);
       else if (deal.mai && deal.deal_date && !deal.rep_rule.period.end &&
                deal.base_indicator == "CBKEY1M")
-        reset_dates = close_at(series({deal.deal_date, {1}, 0}, maturity, accrual_start,
-                                      &schedule_limit), maturity);
+        reset_dates = close_at(
+            series({deal.deal_date, {1}, 0}, maturity, accrual_start, &schedule_limit), maturity);
       else
         reset_dates = interest_dates;
     }
@@ -247,7 +254,8 @@ public:
       throw std::invalid_argument("maturity must follow deal date");
     // Explicit lists share the date limit with the generated schedules.
     auto explicit_dates = deal.int_dates.size() + deal.rep_dates.size() + deal.rf_dates.size() +
-                          deal.rs_dates.size() + deal.prin_dates.size() + deal.prepayment_dates.size();
+                          deal.rs_dates.size() + deal.prin_dates.size() +
+                          deal.prepayment_dates.size();
     if (explicit_dates > schedule_limit)
       throw FlowLimitExceeded("explicit schedule exceeds scratch budget");
     schedule_limit -= explicit_dates;
@@ -263,15 +271,15 @@ public:
       if (date > start)
         events.push_back({date, Kind::Interest, 0});
     const Day origin = deal.mai && !deal.accrued ? deal.deal_date.value_or(start) : start;
-    interest_anchor = deal.accrued ? deal.report
-                                   : last_on_or_before(interest_dates, start).value_or(origin);
+    interest_anchor =
+        deal.accrued ? deal.report : last_on_or_before(interest_dates, start).value_or(origin);
     if (deal.mai && deal.disc == 3 && !deal.accrued && deal.int_dates.empty() &&
         deal.int_rule.period.months == 1 && deal.int_rule.start == deal.deal_date &&
         year_month_day{origin}.year() == year_month_day{interest_anchor}.year() &&
         year_month_day{origin}.month() == year_month_day{interest_anchor}.month())
       interest_anchor = origin;
-    principal_anchor = last_on_or_before(regular_dates, start).value_or(
-        deal.disc == 1 ? origin : start);
+    principal_anchor =
+        last_on_or_before(regular_dates, start).value_or(deal.disc == 1 ? origin : start);
     accrual_start = std::min(interest_anchor, principal_anchor);
 
     build_base(interest_dates);
@@ -343,7 +351,8 @@ public:
   }
 };
 
-double period_prepayment(const DealIn &deal, const Rates &rates, const PrepaymentPolicy &prepayment) {
+double period_prepayment(const DealIn &deal, const Rates &rates,
+                         const PrepaymentPolicy &prepayment) {
   // A dated schedule overrides model-based payments, never stack both.
   if (!deal.prepayment_dates.empty())
     return 0;
@@ -389,16 +398,18 @@ class Projection {
     const Day interest_from = std::max(cursor, plan.interest_anchor);
     if (date > interest_from) {
       const auto basis = deal.mai && deal.day_conv == 1 ? coupon_end : date;
-      accrued_interest += accrue(plan.base_steps, deal.day_conv, balance, interest_from, date,
-                                 deal.mai, basis);
+      accrued_interest +=
+          accrue(plan.base_steps, deal.day_conv, balance, interest_from, date, deal.mai, basis);
     }
     const Day principal_from = std::max(cursor, plan.principal_anchor);
     if (date > principal_from)
-      principal_interest += accrue(plan.base_steps, deal.day_conv, balance, principal_from, date, deal.mai);
+      principal_interest +=
+          accrue(plan.base_steps, deal.day_conv, balance, principal_from, date, deal.mai);
     if (deal.sub.present) {
       const Day subsidy_from = std::max(cursor, plan.subsidy_anchor);
       if (date > subsidy_from)
-        accrued_subsidy += accrue(plan.subsidy_steps, deal.day_conv, balance, subsidy_from, date, deal.mai);
+        accrued_subsidy +=
+            accrue(plan.subsidy_steps, deal.day_conv, balance, subsidy_from, date, deal.mai);
     }
     cursor = date;
   }
@@ -422,7 +433,6 @@ class Projection {
       balance += paid;
       emit({date, "principal", -sign * paid, 0, interest_days});
     }
-
   }
 
   void prepay(Day date, double fraction) {
