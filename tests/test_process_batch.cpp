@@ -52,3 +52,16 @@ TEST(ProcessBatch, RejectsOversizedDealById) {
   }
 }
 } // namespace
+
+TEST(BlockBudget, NativeAdaptsToScheduleAndRespectsManifestLimit) {
+  cashflow::BlockBudget budget(2048, 512LL << 20, true);
+  EXPECT_EQ(budget.flows(), 100000);
+  EXPECT_EQ(budget.take(8192), 512);
+  budget.observe(512, 1024);
+  budget.observe(1024, 2048);
+  EXPECT_EQ(budget.take(8192), 2048);
+  EXPECT_TRUE(budget.shrink(2048));
+  EXPECT_EQ(budget.take(8192), 1024);
+  budget.observe(1024, 65536);
+  EXPECT_EQ(budget.take(8192), 256);
+}

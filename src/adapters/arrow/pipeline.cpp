@@ -45,6 +45,8 @@ std::shared_ptr<const pv::PreparedCurves> Pipeline::curves(const ObjectRevision 
 
 bool Pipeline::run(Task task, const std::atomic<bool> &stopping, int threads,
                    const std::function<void(int64_t)> &progress) {
+  using Clock = std::chrono::steady_clock;
+  const auto started = Clock::now();
   arrow::ProxyMemoryPool usage(arrow::default_memory_pool());
   arrow::CappedMemoryPool memory(&usage, config_.bytes_per_task * 3 / 4);
   auto store = config_.writer();
@@ -52,15 +54,23 @@ bool Pipeline::run(Task task, const std::atomic<bool> &stopping, int threads,
     return false;
   auto prepared = curves(task.curves, &memory);
 
+  auto reading = Clock::now();
   auto reader =
       source_.read(task, deal_columns(), config_.batch_rows, config_.bytes_per_task / 8, &memory);
 
   // The flow budget also reserves room for vectors and the seven PV scenarios.
-  cashflow::BlockBudget budget(config_.batch_rows, task.manifest ? config_.bytes_per_task / 2 : config_.bytes_per_task);
-  using Clock = std::chrono::steady_clock;
+  cashflow::BlockBudget budget(config_.batch_rows,
+                               task.manifest ? config_.bytes_per_task / 2 : config_.bytes_per_task,
+                               static_cast<bool>(task.manifest));
+  Clock::duration input_time = Clock::now() - reading;
   Clock::duration calculation{}, packing{}, discount{}, copy{};
   int64_t deal_count = 0;
-  while (auto rows = reader()) {
+  for (;;) {
+    reading = Clock::now();
+    auto rows = reader();
+    input_time += Clock::now() - reading;
+    if (!rows)
+      break;
     if (rows->num_rows() > task.deal_count - deal_count)
       throw InputError("decoded more deals than declared");
     DealBatch input(std::move(rows));
@@ -107,11 +117,13 @@ bool Pipeline::run(Task task, const std::atomic<bool> &stopping, int threads,
       return std::chrono::duration_cast<std::chrono::microseconds>(t).count();
     };
     const auto committed = Clock::now();
-    std::osyncstream(std::clog) << "task_id=" << task.task_id << " calc_us=" << us(calculation)
-                                << " packing_us=" << us(packing) << " pv_us=" << us(discount)
-                                << " copy_us=" << us(copy)
-                                << " commit_us=" << us(committed - commit)
-                                << " arrow_peak_bytes=" << usage.max_memory() << '\n';
+    std::osyncstream(std::clog)
+        << "task_id=" << task.task_id << " start_ns="
+        << std::chrono::duration_cast<std::chrono::nanoseconds>(started.time_since_epoch()).count()
+        << " input_us=" << us(input_time) << " calc_us=" << us(calculation)
+        << " packing_us=" << us(packing) << " pv_us=" << us(discount) << " copy_us=" << us(copy)
+        << " commit_us=" << us(committed - commit) << " arrow_peak_bytes=" << usage.max_memory()
+        << '\n';
   }
   return true;
 }

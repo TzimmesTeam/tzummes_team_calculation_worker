@@ -44,7 +44,8 @@ class Broker::Impl {
 public:
   explicit Impl(BrokerConfig config_in)
       : drop_ack_(config_in.drop_ack), stream_(std::move(config_in.stream)),
-        subject_(config_in.prefix + (config_in.native ? ".cashflow.v3.s3tasks" : ".cashflow.v3.tasks")),
+        subject_(config_in.prefix +
+                 (config_in.native ? ".cashflow.v3.s3tasks" : ".cashflow.v3.tasks")),
         events_(config_in.prefix + ".cashflow.v3.events"), consumer_(std::move(config_in.consumer)),
         ack_wait_ms_(config_in.ack_wait_ms) {
     natsOptions *connection_options = nullptr;

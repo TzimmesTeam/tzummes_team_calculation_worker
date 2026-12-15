@@ -88,7 +88,8 @@ Task parse_proto_task(std::string_view body, std::string_view engine_version,
               revision(input.curves(), 0),
               static_cast<int32_t>(input.first_row_group()),
               static_cast<int32_t>(input.row_group_count()),
-              input.deal_count(), native ? std::string(body) : std::string{},
+              input.deal_count(),
+              native ? std::string(body) : std::string{},
               native ? std::make_shared<std::string>() : nullptr};
 }
 

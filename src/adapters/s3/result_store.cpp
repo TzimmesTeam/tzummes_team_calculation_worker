@@ -1,6 +1,9 @@
 #include "cashflow/adapters/s3/result_store.hpp"
 #include "cashflow.pb.h"
 #include <arrow/io/memory.h>
+#include <chrono>
+#include <syncstream>
+#include <iostream>
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 #include <parquet/arrow/writer.h>
@@ -26,6 +29,10 @@ template <class Value> Value unwrap(arrow::Result<Value> result) {
 }
 
 class S3Writer final : public AttemptWriter {
+  using Clock = std::chrono::steady_clock;
+  Clock::duration encoding_{}, uploads_{};
+  size_t bytes_{};
+  bool timings_;
   S3Config storage_;
   std::string bucket_, prefix_;
   arrow::ProxyMemoryPool usage_{arrow::default_memory_pool()};
@@ -40,23 +47,31 @@ class S3Writer final : public AttemptWriter {
     object->set_sha256(hex(digest, sizeof(digest)));
     object->set_size(data.size());
     object->set_key(prefix_ + name);
+    const auto start = Clock::now();
     object->set_version(upload_object(storage_, "s3://" + bucket_ + "/" + object->key(), data));
+    uploads_ += Clock::now() - start;
+    bytes_ += data.size();
   }
 
   void write(const arrow::RecordBatch &rows, const std::string &name, wire::ResultObject *object) {
+    const auto start = Clock::now();
     auto output = unwrap(arrow::io::BufferOutputStream::Create(4096, &memory_));
     auto table = unwrap(arrow::Table::FromRecordBatches({rows.Slice(0)}));
-    auto props = parquet::WriterProperties::Builder().compression(parquet::Compression::ZSTD)->build();
+    auto props =
+        parquet::WriterProperties::Builder().compression(parquet::Compression::ZSTD)->build();
     const auto status = parquet::arrow::WriteTable(*table, &memory_, output, 16384, props);
     if (!status.ok())
       throw BlockTooLarge(status.ToString());
     auto data = unwrap(output->Finish());
-    put(name, {reinterpret_cast<const char *>(data->data()), static_cast<size_t>(data->size())}, object);
+    encoding_ += Clock::now() - start;
+    put(name, {reinterpret_cast<const char *>(data->data()), static_cast<size_t>(data->size())},
+        object);
   }
 
 public:
-  S3Writer(S3Config config, std::string bucket, int64_t limit)
-      : storage_(std::move(config)), bucket_(std::move(bucket)), memory_(&usage_, limit) {}
+  S3Writer(S3Config config, std::string bucket, int64_t limit, bool timings)
+      : timings_(timings), storage_(std::move(config)), bucket_(std::move(bucket)),
+        memory_(&usage_, limit) {}
 
   bool begin(const Task &task) override {
     if (!task.manifest || !manifest_.mutable_input()->ParseFromString(task.wire_input) ||
@@ -71,7 +86,8 @@ public:
     return true;
   }
 
-  void append(const Task &, const arrow::RecordBatch &flows, const arrow::RecordBatch &pv) override {
+  void append(const Task &, const arrow::RecordBatch &flows,
+              const arrow::RecordBatch &pv) override {
     auto index = std::to_string(manifest_.parts_size());
     auto *part = manifest_.add_parts();
     write(flows, index + "-cf.parquet", part->mutable_cashflow());
@@ -85,11 +101,19 @@ public:
     wire::ResultObject pointer;
     put("manifest.pb", manifest_.SerializeAsString(), &pointer);
     *task.manifest = pointer.SerializeAsString();
+    if (timings_) {
+      using namespace std::chrono;
+      std::osyncstream(std::clog) << "task_id=" << task.task_id
+                                  << " encode_us=" << duration_cast<microseconds>(encoding_).count()
+                                  << " upload_us=" << duration_cast<microseconds>(uploads_).count()
+                                  << " upload_bytes=" << bytes_ << '\n';
+    }
   }
 };
-}
+} // namespace
 
-std::unique_ptr<AttemptWriter> s3_writer(S3Config config, std::string bucket, int64_t limit) {
-  return std::make_unique<S3Writer>(std::move(config), std::move(bucket), limit);
+std::unique_ptr<AttemptWriter> s3_writer(S3Config config, std::string bucket, int64_t limit,
+                                         bool timings) {
+  return std::make_unique<S3Writer>(std::move(config), std::move(bucket), limit, timings);
 }
-}
+} // namespace service
