@@ -39,13 +39,13 @@ class S3Writer final : public AttemptWriter {
   arrow::CappedMemoryPool memory_;
   wire::ResultManifest manifest_;
 
-  void put(std::string name, std::string_view data, wire::ResultObject *object) {
+  void put(const std::string &name, std::string_view data, wire::ResultObject *object) {
     if (data.empty() || data.size() > 32 << 20)
       throw BlockTooLarge("invalid result object size");
     unsigned char digest[SHA256_DIGEST_LENGTH];
     SHA256(reinterpret_cast<const unsigned char *>(data.data()), data.size(), digest);
     object->set_sha256(hex(digest, sizeof(digest)));
-    object->set_size(data.size());
+    object->set_size(static_cast<int64_t>(data.size()));
     object->set_key(prefix_ + name);
     const auto start = Clock::now();
     object->set_version(upload_object(storage_, "s3://" + bucket_ + "/" + object->key(), data));

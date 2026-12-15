@@ -108,6 +108,17 @@ size_t read_header(char *bytes, size_t size, size_t count, void *opaque) {
   }
 }
 
+void validate_response(CURLcode result, long status, const Response &response) {
+  if (status == 404 || status == 412 || status == 416)
+    throw InputError("S3 object or pinned byte range is unavailable (" + std::to_string(status) +
+                     ")");
+  if (response.overflow && (status == 200 || status == 206))
+    throw InputError("S3 response exceeds requested byte range");
+  if (result != CURLE_OK || status < 200 || status >= 300)
+    throw std::runtime_error("S3 request failed: HTTP " + std::to_string(status) + ", " +
+                             curl_easy_strerror(result));
+}
+
 class HttpRequest {
 public:
   explicit HttpRequest(const S3Config &config)
@@ -165,14 +176,7 @@ public:
     const auto result = curl_easy_perform(curl);
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-    if (status == 404 || status == 412 || status == 416)
-      throw InputError("S3 object or pinned byte range is unavailable (" + std::to_string(status) +
-                       ")");
-    if (response.overflow && (status == 200 || status == 206))
-      throw InputError("S3 response exceeds requested byte range");
-    if (result != CURLE_OK || status < 200 || status >= 300)
-      throw std::runtime_error("S3 request failed: HTTP " + std::to_string(status) + ", " +
-                               curl_easy_strerror(result));
+    validate_response(result, status, response);
     if (!upload.empty())
       return static_cast<int64_t>(upload.size());
     if ((!head && status != 206) || (head && status != 200))

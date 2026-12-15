@@ -43,6 +43,13 @@ std::shared_ptr<const pv::PreparedCurves> Pipeline::curves(const ObjectRevision 
   return prepared;
 }
 
+namespace {
+cashflow::BlockBudget flow_budget(const PipelineConfig &config, bool native) {
+  // Reserve space for vectors and the seven PV scenarios.
+  return {config.batch_rows, native ? config.bytes_per_task / 2 : config.bytes_per_task, native};
+}
+} // namespace
+
 bool Pipeline::run(Task task, const std::atomic<bool> &stopping, int threads,
                    const std::function<void(int64_t)> &progress) {
   using Clock = std::chrono::steady_clock;
@@ -58,10 +65,7 @@ bool Pipeline::run(Task task, const std::atomic<bool> &stopping, int threads,
   auto reader =
       source_.read(task, deal_columns(), config_.batch_rows, config_.bytes_per_task / 8, &memory);
 
-  // The flow budget also reserves room for vectors and the seven PV scenarios.
-  cashflow::BlockBudget budget(config_.batch_rows,
-                               task.manifest ? config_.bytes_per_task / 2 : config_.bytes_per_task,
-                               static_cast<bool>(task.manifest));
+  auto budget = flow_budget(config_, static_cast<bool>(task.manifest));
   Clock::duration input_time = Clock::now() - reading;
   Clock::duration calculation{}, packing{}, discount{}, copy{};
   int64_t deal_count = 0;
