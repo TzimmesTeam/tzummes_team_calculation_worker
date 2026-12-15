@@ -1,6 +1,7 @@
 #include "cashflow/adapters/arrow/pipeline.hpp"
 #include "cashflow/adapters/postgres/result_store.hpp"
 #include "cashflow/adapters/s3/parquet_source.hpp"
+#include "cashflow/adapters/s3/result_store.hpp"
 #include "cashflow/adapters/rates/yaff_rate_source.hpp"
 
 #include <curl/curl.h>
@@ -147,21 +148,26 @@ int main() {
     const auto rates = load_rates();
     if (footer_cache >= bytes)
       throw std::runtime_error("footer cache exhausts worker memory budget");
-    service::ParquetSource source({endpoint, env("AWS_REGION", "us-east-1"),
+    service::S3Config storage{endpoint, env("AWS_REGION", "us-east-1"),
                                    required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY"),
                                    env("AWS_SESSION_TOKEN"), static_cast<long>(read_timeout),
-                                   env("WORKER_FULL_READ") == "true"},
-                                  footer_cache);
+                                   env("WORKER_FULL_READ") == "true"};
+    service::ParquetSource source(storage, footer_cache);
+    const auto bucket = env("WORKER_RESULT_BUCKET");
+    const bool native = !bucket.empty();
     const auto mode = discount_mode();
     service::Pipeline pipeline(source, rates,
-                               {[dsn = required("DB_DSN"), timeout] {
+                               {[storage, bucket, dsn = native ? std::string{} : required("DB_DSN"), timeout,
+                                 cap = (bytes - footer_cache) / slots]() -> std::unique_ptr<service::AttemptWriter> {
+                                  if (!bucket.empty())
+                                    return service::s3_writer(storage, bucket, cap / 4);
                                   return std::make_unique<service::ResultStore>(dsn, timeout);
                                 },
                                 (bytes - footer_cache) / slots, rows, mode, io_report});
     service::Broker broker({env("NATS_URL", "nats://nats:4222"),
                             env("NATS_STREAM", "CONTROL_PLANE"), env("NATS_PREFIX", "calc"),
-                            env("NATS_CONSUMER", "cashflow-v3"), ack_wait,
-                            env("WORKER_TEST_DROP_ACK") == "true"});
+                            env("NATS_CONSUMER", native ? "cashflow-s3-v1" : "cashflow-v3"), ack_wait,
+                            env("WORKER_TEST_DROP_ACK") == "true", native});
 
     std::atomic<bool> failed{false};
     std::vector<std::jthread> workers;

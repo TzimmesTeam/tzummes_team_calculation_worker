@@ -75,4 +75,4 @@ struct FlowLimitExceeded : std::runtime_error {
 std::vector<Flow> calculate(const DealIn &deal, const Rates &rates,
                             std::atomic<int64_t> *remaining = nullptr,
                             std::size_t schedule_limit = SIZE_MAX,
-                            PrepaymentPolicy prepayment = monthly_prepayment_rate);
+                            const PrepaymentPolicy &prepayment = monthly_prepayment_rate);

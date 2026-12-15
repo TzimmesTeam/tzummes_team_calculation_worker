@@ -56,7 +56,7 @@ bool Pipeline::run(Task task, const std::atomic<bool> &stopping, int threads,
       source_.read(task, deal_columns(), config_.batch_rows, config_.bytes_per_task / 8, &memory);
 
   // The flow budget also reserves room for vectors and the seven PV scenarios.
-  cashflow::BlockBudget budget(config_.batch_rows, config_.bytes_per_task);
+  cashflow::BlockBudget budget(config_.batch_rows, task.manifest ? config_.bytes_per_task / 2 : config_.bytes_per_task);
   using Clock = std::chrono::steady_clock;
   Clock::duration calculation{}, packing{}, discount{}, copy{};
   int64_t deal_count = 0;
@@ -78,8 +78,9 @@ bool Pipeline::run(Task task, const std::atomic<bool> &stopping, int threads,
           cashflow = cashflow_batch(results, &memory);
           packing += Clock::now() - stage;
           stage = Clock::now();
+          auto payments = task.manifest ? cashflow_batch(results, &memory, true) : cashflow;
           auto discounted =
-              pv::Discount(*cashflow, *prepared, task.report_days, config_.mode, &memory);
+              pv::Discount(*payments, *prepared, task.report_days, config_.mode, &memory);
           discount += Clock::now() - stage;
           if (discounted.status().IsOutOfMemory())
             throw BlockTooLarge(discounted.status().ToString());

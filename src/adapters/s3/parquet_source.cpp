@@ -120,7 +120,7 @@ public:
   }
 
   int64_t get(const std::string &url, const ObjectRevision &object, Response &response,
-              const std::string &range, bool head) {
+              const std::string &range, bool head, std::string_view upload = {}) {
     CURL *curl = handle_.get();
     curl_easy_reset(curl);
     curl_slist *headers = nullptr;
@@ -148,6 +148,11 @@ public:
     curl_easy_setopt(curl, CURLOPT_USERPWD, credentials_.c_str());
     curl_easy_setopt(curl, CURLOPT_AWS_SIGV4, sigv4_.c_str());
     curl_easy_setopt(curl, CURLOPT_NOBODY, head ? 1L : 0L);
+    if (!upload.empty()) {
+      curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PUT");
+      curl_easy_setopt(curl, CURLOPT_POSTFIELDS, upload.data());
+      curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(upload.size()));
+    }
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, std::min(timeout_, 5000L));
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_);
     if (!range.empty())
@@ -168,6 +173,8 @@ public:
     if (result != CURLE_OK || status < 200 || status >= 300)
       throw std::runtime_error("S3 request failed: HTTP " + std::to_string(status) + ", " +
                                curl_easy_strerror(result));
+    if (!upload.empty())
+      return static_cast<int64_t>(upload.size());
     if ((!head && status != 206) || (head && status != 200))
       throw InputError("S3 did not honor the requested transfer");
     if ((!object.etag.empty() && unquote_etag(response.etag) != unquote_etag(object.etag)) ||
@@ -197,6 +204,15 @@ template <class T> T get(arrow::Result<T> result) {
 }
 
 } // namespace
+
+std::string upload_object(const S3Config &config, const std::string &uri, std::string_view data) {
+  ObjectRevision object{uri, {}, {}};
+  Response response{nullptr, 0, 0, {}, {}, {}};
+  HttpRequest(config).get(object_url(config, object), object, response, {}, false, data);
+  if (response.version.empty() || response.version == "null")
+    throw InputError("S3 output bucket requires versioning");
+  return response.version;
+}
 
 class S3File final : public arrow::io::RandomAccessFile {
 public:

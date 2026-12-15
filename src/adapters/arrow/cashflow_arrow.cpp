@@ -380,7 +380,7 @@ std::vector<DealFlows> calculate_deals(const DealBatch &batch, int64_t from, int
 }
 
 std::shared_ptr<arrow::RecordBatch> cashflow_batch(const std::vector<DealFlows> &results,
-                                                   arrow::MemoryPool *pool) {
+                                                   arrow::MemoryPool *pool, bool payments_only) {
   auto builder_result = arrow::RecordBatchBuilder::Make(cashflow_schema(), pool);
   check(builder_result.status());
   auto builder = std::move(builder_result).ValueUnsafe();
@@ -396,6 +396,11 @@ std::shared_ptr<arrow::RecordBatch> cashflow_batch(const std::vector<DealFlows> 
   for (const auto &result : results) {
     int64_t index = 0;
     for (const auto &flow : result.flows) {
+      if (payments_only && (flow.type == "repricing" || flow.type == "subsidy_repricing" ||
+                            flow.type == "time_bucket_end")) {
+        ++index;
+        continue;
+      }
       if (flow.days < INT32_MIN || flow.days > INT32_MAX)
         throw InputError("accrual_days out of int32 range");
       check(ids->Append(result.deal_id));

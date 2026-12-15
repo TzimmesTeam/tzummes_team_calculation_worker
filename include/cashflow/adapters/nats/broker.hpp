@@ -7,6 +7,7 @@ struct BrokerConfig {
   std::string url, stream, prefix, consumer;
   int64_t ack_wait_ms;
   bool drop_ack;
+  bool native = false;
 };
 class Broker {
 public:

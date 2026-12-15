@@ -16,3 +16,5 @@
 !tzummes_team_pv_worker/CMakeLists.txt
 !tzummes_team_pv_worker/include/
 !tzummes_team_pv_worker/include/**
+!tzummes_team_calculation_worker/contracts/
+!tzummes_team_calculation_worker/contracts/cashflow.proto

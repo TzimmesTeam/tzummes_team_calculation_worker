@@ -3,6 +3,15 @@
 #include <gtest/gtest.h>
 using namespace std::chrono;
 using namespace cashflow::calendar;
+TEST(Prepayment, RequiresExplicitPolicyAndRevision) {
+  PrepaymentModel model{"synthetic-v1", {{"NONE", 0}, {"TEST", .02}, {"BAD", 1.1}}};
+  EXPECT_EQ(model("NONE"), 0);
+  EXPECT_EQ(model("TEST"), .02);
+  EXPECT_THROW(model("UNKNOWN"), std::invalid_argument);
+  EXPECT_THROW(model("BAD"), std::invalid_argument);
+  model.revision.clear();
+  EXPECT_THROW(model("NONE"), std::invalid_argument);
+}
 TEST(Calendar, IsdaYearBoundary) {
   Day start = 2023y / December / 31, jan = 2024y / January / 1;
   auto expected = 3650 * (1. / 365 + 1. / 366);

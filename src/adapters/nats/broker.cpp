@@ -44,7 +44,7 @@ class Broker::Impl {
 public:
   explicit Impl(BrokerConfig config_in)
       : drop_ack_(config_in.drop_ack), stream_(std::move(config_in.stream)),
-        subject_(config_in.prefix + ".cashflow.v3.tasks"),
+        subject_(config_in.prefix + (config_in.native ? ".cashflow.v3.s3tasks" : ".cashflow.v3.tasks")),
         events_(config_in.prefix + ".cashflow.v3.events"), consumer_(std::move(config_in.consumer)),
         ack_wait_ms_(config_in.ack_wait_ms) {
     natsOptions *connection_options = nullptr;
@@ -143,10 +143,13 @@ private:
           next = now + 1s;
         };
         report(0);
+        auto manifest = task.manifest;
+        if (bool(manifest) != subject_.ends_with(".s3tasks"))
+          throw InputError("worker storage mode mismatch");
         const bool wrote = execute(std::move(task), report);
         if (wrote && pause > 0ms)
           std::this_thread::sleep_for(pause);
-        event = proto_event(task_id);
+        event = proto_event(task_id, {}, manifest.get());
       } catch (const service::BlockTooLarge &error) {
         event = proto_event(task_id, {.code = "deal_too_large", .message = error.what()});
       } catch (const InputError &error) {
