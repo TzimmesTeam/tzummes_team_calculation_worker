@@ -8,7 +8,7 @@ WORKDIR /src
 COPY tzummes_team_calculation_worker/CMakeLists.txt tzummes_team_calculation_worker/
 COPY tzummes_team_calculation_worker/cmake tzummes_team_calculation_worker/cmake/
 COPY tzummes_team_calculation_worker/contracts tzummes_team_calculation_worker/contracts/
-COPY tzummes_team_calculation_worker/tools/rates.json tzummes_team_calculation_worker/tools/rates_to_yaff.cpp tzummes_team_calculation_worker/tools/
+COPY tzummes_team_calculation_worker/tools/rates_to_yaff.cpp tzummes_team_calculation_worker/tools/
 COPY tzummes_team_calculation_worker/include tzummes_team_calculation_worker/include/
 COPY tzummes_team_pv_worker/CMakeLists.txt tzummes_team_pv_worker/
 COPY tzummes_team_pv_worker/include tzummes_team_pv_worker/include/
@@ -17,8 +17,7 @@ COPY tzummes_team_pv_worker/src tzummes_team_pv_worker/src/
 RUN cmake -S tzummes_team_calculation_worker -B /build -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_TESTING=OFF -DBUILD_WORKER_SERVICE=ON \
     -DARROW_ROOT="$(python -c 'from pathlib import Path; import pyarrow; print(Path(pyarrow.__file__).parent)')" \
-    && cmake --build /build --parallel 3 --target cashflow-worker rates_to_yaff \
-    && /build/rates_to_yaff tzummes_team_calculation_worker/tools/rates.json /build/rates.yaff
+    && cmake --build /build --parallel 3 --target cashflow-worker
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -28,8 +27,7 @@ WORKDIR /app
 COPY --from=build /usr/local/lib/python3.13/site-packages/pyarrow/libarrow.so.* /usr/local/lib/
 COPY --from=build /usr/local/lib/python3.13/site-packages/pyarrow/libparquet.so.* /usr/local/lib/
 RUN ldconfig
-COPY --from=build /build/cashflow-worker /build/rates.yaff /app/
-COPY tzummes_team_calculation_worker/tools/rates.json /app/
+COPY --from=build /build/cashflow-worker /app/
 USER 65532:65532
 ENV OMP_DYNAMIC=false
 ENTRYPOINT ["/app/cashflow-worker"]

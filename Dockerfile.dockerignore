@@ -6,7 +6,6 @@
 !tzummes_team_calculation_worker/src/
 !tzummes_team_calculation_worker/src/**
 !tzummes_team_calculation_worker/tools/
-!tzummes_team_calculation_worker/tools/rates.json
 !tzummes_team_calculation_worker/tools/rates_to_yaff.cpp
 !tzummes_team_pv_worker/
 !tzummes_team_pv_worker/src/

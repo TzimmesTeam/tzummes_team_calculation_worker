@@ -71,10 +71,19 @@ void validate_deal(const DealIn &deal) {
   validate(deal.rf_dates, deal.rf_rates);
   validate(deal.rs_dates, deal.rs_rates);
   validate(deal.prin_dates, deal.prin_amounts);
+  validate(deal.prepayment_dates, deal.prepayment_fractions);
+  Day previous = std::max(deal.report, deal.deal_date.value_or(deal.report));
+  for (size_t i = 0; i < deal.prepayment_dates.size(); ++i) {
+    const auto fraction = deal.prepayment_fractions[i];
+    const auto date = deal.prepayment_dates[i];
+    if (!(fraction > 0 && fraction <= 1) || date <= previous || date >= maturity)
+      throw std::invalid_argument("invalid prepayment date or fraction");
+    previous = date;
+  }
 }
 
 // Declaration order is settlement order within one day.
-enum class Kind : unsigned char { Interest, Principal, Repricing, Subsidy, SubsidyRepricing };
+enum class Kind : unsigned char { Interest, Principal, Prepayment, Repricing, Subsidy, SubsidyRepricing };
 struct Event {
   Day date;
   Kind kind;
@@ -90,13 +99,28 @@ class Schedule {
 
   Dates resets, subsidy_fixings;
 
+  // For a monthly MAI payment schedule, maturity is the payment for its month.
+  // Never move a historical payment, an explicit date or a rate reset.
+  Dates payment_dates(const Rule &rule) {
+    auto dates = series(rule, maturity, start, &schedule_limit);
+    if (!deal.mai || rule.period.months != 1)
+      return dates;
+    if (!dates.empty() && dates.back() > start &&
+        year_month_day{dates.back()}.year() == year_month_day{maturity}.year() &&
+        year_month_day{dates.back()}.month() == year_month_day{maturity}.month())
+      dates.back() = maturity;
+    else
+      dates.push_back(maturity);
+    return dates;
+  }
+
   Dates regular_payments() {
     if (deal.reg_rule.period.end)
       return {maturity};
     if (deal.reg_rule.usable())
-      return series(deal.reg_rule, maturity, start, &schedule_limit);
+      return payment_dates(deal.reg_rule);
     if (deal.disc == 2 && deal.int_rule.usable())
-      return series(deal.int_rule, maturity, start, &schedule_limit);
+      return payment_dates(deal.int_rule);
     if (deal.disc == 1)
       throw std::runtime_error("regular payment rule is required for ANN");
     return {maturity};
@@ -107,7 +131,7 @@ class Schedule {
     if (deal.int_rule.period.end)
       return {maturity};
     if (deal.int_rule.usable())
-      return close_at(series(deal.int_rule, maturity, start, &schedule_limit), maturity);
+      return close_at(payment_dates(deal.int_rule), maturity);
     if (deal.disc == 3)
       return {maturity};
     return close_at(regular, maturity);
@@ -121,6 +145,10 @@ class Schedule {
       else if (deal.rep_rule.usable())
         reset_dates =
             close_at(series(deal.rep_rule, maturity, accrual_start, &schedule_limit), maturity);
+      else if (deal.mai && deal.deal_date && !deal.rep_rule.period.end &&
+               deal.base_indicator == "CBKEY1M")
+        reset_dates = close_at(series({deal.deal_date, {1}, 0}, maturity, accrual_start,
+                                      &schedule_limit), maturity);
       else
         reset_dates = interest_dates;
     }
@@ -153,7 +181,7 @@ class Schedule {
     if (subsidy.pay.period.end)
       subsidy_dates = {maturity};
     else if (subsidy.pay.usable())
-      subsidy_dates = close_at(series(subsidy.pay, maturity, start, &schedule_limit), maturity);
+      subsidy_dates = close_at(payment_dates(subsidy.pay), maturity);
     else
       throw std::runtime_error("subsidy payment rule is required");
 
@@ -211,7 +239,7 @@ public:
   std::vector<Step> base_steps, subsidy_steps;
   std::vector<Event> events;
 
-  Schedule(const DealIn &input, const Rates &market, size_t limit)
+  Schedule(const DealIn &input, const Rates &market, size_t limit, bool periodic)
       : deal(input), rates(market), maturity(input.maturity), schedule_limit(limit),
         start(std::max(deal.report, deal.deal_date.value_or(deal.report))),
         explicit_principal(deal.disc == 3 && !deal.prin_dates.empty()), subsidy_anchor(start) {
@@ -219,7 +247,7 @@ public:
       throw std::invalid_argument("maturity must follow deal date");
     // Explicit lists share the date limit with the generated schedules.
     auto explicit_dates = deal.int_dates.size() + deal.rep_dates.size() + deal.rf_dates.size() +
-                          deal.rs_dates.size() + deal.prin_dates.size();
+                          deal.rs_dates.size() + deal.prin_dates.size() + deal.prepayment_dates.size();
     if (explicit_dates > schedule_limit)
       throw FlowLimitExceeded("explicit schedule exceeds scratch budget");
     schedule_limit -= explicit_dates;
@@ -234,14 +262,29 @@ public:
     for (Day date : interest_dates)
       if (date > start)
         events.push_back({date, Kind::Interest, 0});
-    interest_anchor =
-        deal.accrued ? deal.report : last_on_or_before(interest_dates, start).value_or(start);
-    principal_anchor = last_on_or_before(regular_dates, start).value_or(start);
+    const Day origin = deal.mai && !deal.accrued ? deal.deal_date.value_or(start) : start;
+    interest_anchor = deal.accrued ? deal.report
+                                   : last_on_or_before(interest_dates, start).value_or(origin);
+    if (deal.mai && deal.disc == 3 && !deal.accrued && deal.int_dates.empty() &&
+        deal.int_rule.period.months == 1 && deal.int_rule.start == deal.deal_date &&
+        year_month_day{origin}.year() == year_month_day{interest_anchor}.year() &&
+        year_month_day{origin}.month() == year_month_day{interest_anchor}.month())
+      interest_anchor = origin;
+    principal_anchor = last_on_or_before(regular_dates, start).value_or(
+        deal.disc == 1 ? origin : start);
     accrual_start = std::min(interest_anchor, principal_anchor);
 
     build_base(interest_dates);
     build_subsidy();
+    if (deal.mai && deal.sub.present)
+      accrual_start = std::min(accrual_start, subsidy_anchor);
     build_principal();
+    if (periodic)
+      for (Day date : interest_dates)
+        if (date > start && date < maturity)
+          events.push_back({date, Kind::Prepayment, 0});
+    for (size_t i = 0; i < deal.prepayment_dates.size(); ++i)
+      events.push_back({deal.prepayment_dates[i], Kind::Prepayment, i});
     std::stable_sort(events.begin(), events.end(), [](const Event &a, const Event &b) {
       return a.date != b.date ? a.date < b.date : a.kind < b.kind;
     });
@@ -257,6 +300,8 @@ public:
       return deal.rate;
 
     const Day reset = last_on_or_before(resets, date).value_or(accrual_start);
+    if (deal.mai && reset <= deal.report && deal.current_rate && deal.current_base)
+      return *deal.current_rate + *deal.current_base;
     const Day fixing = shift_day(reset, deal.lag);
     double index;
     if (auto v = rates.value(deal.base_indicator, fixing))
@@ -266,7 +311,14 @@ public:
     else
       throw std::runtime_error("base rate is unavailable and has no fallback");
 
-    double r = deal.rate + index;
+    double spread = deal.rate;
+    if (!deal.mai && rates.floating_rate_includes_index) {
+      if (!deal.base_rate)
+        throw std::runtime_error("all-in floating rate requires base_indicator_rate");
+      spread -= *deal.base_rate;
+    }
+    const double multiplier = deal.mai && reset > deal.report ? deal.coeff.value_or(1) : 1;
+    double r = spread + multiplier * index;
     if (deal.cap && r > *deal.cap)
       r = *deal.cap;
     if (deal.floor && r < *deal.floor)
@@ -291,12 +343,27 @@ public:
   }
 };
 
-double period_prepayment(const DealIn &deal, const PrepaymentPolicy &prepayment) {
+double period_prepayment(const DealIn &deal, const Rates &rates, const PrepaymentPolicy &prepayment) {
+  // A dated schedule overrides model-based payments, never stack both.
+  if (!deal.prepayment_dates.empty())
+    return 0;
+  double smm_month;
+  if (prepayment)
+    smm_month = prepayment(deal.behavior);
+  else if (deal.mai && deal.behavior.empty() && !deal.mai_account.empty()) {
+    const auto &models = rates.prepayment.mai_account_rates;
+    const auto it = models.find(deal.mai_account);
+    if (it == models.end())
+      return 0;
+    smm_month = it->second;
+  } else
+    return 0;
+  if (!(smm_month >= 0 && smm_month <= 1))
+    throw std::invalid_argument("invalid monthly prepayment rate");
   const double months_per_period =
       deal.int_rule.period.months > 0
           ? deal.int_rule.period.months
           : (deal.int_rule.period.days > 0 ? deal.int_rule.period.days / 30.4 : 1.0);
-  const double smm_month = prepayment(deal.behavior);
   return 1.0 - std::pow(1.0 - smm_month, months_per_period);
 }
 
@@ -313,19 +380,25 @@ class Projection {
   double annuity = 0, equal_part;
   std::vector<Flow> flows;
 
+  // For ACT/ACT in MAI the denominator belongs to the coupon end year.
+  // Intermediate subsidy and reset events do not change that denominator.
+  Day coupon_end{};
   void advance(Day date) {
     if (date <= cursor)
       return;
     const Day interest_from = std::max(cursor, plan.interest_anchor);
-    if (date > interest_from)
-      accrued_interest += accrue(plan.base_steps, deal.day_conv, balance, interest_from, date);
+    if (date > interest_from) {
+      const auto basis = deal.mai && deal.day_conv == 1 ? coupon_end : date;
+      accrued_interest += accrue(plan.base_steps, deal.day_conv, balance, interest_from, date,
+                                 deal.mai, basis);
+    }
     const Day principal_from = std::max(cursor, plan.principal_anchor);
     if (date > principal_from)
-      principal_interest += accrue(plan.base_steps, deal.day_conv, balance, principal_from, date);
+      principal_interest += accrue(plan.base_steps, deal.day_conv, balance, principal_from, date, deal.mai);
     if (deal.sub.present) {
       const Day subsidy_from = std::max(cursor, plan.subsidy_anchor);
       if (date > subsidy_from)
-        accrued_subsidy += accrue(plan.subsidy_steps, deal.day_conv, balance, subsidy_from, date);
+        accrued_subsidy += accrue(plan.subsidy_steps, deal.day_conv, balance, subsidy_from, date, deal.mai);
     }
     cursor = date;
   }
@@ -345,19 +418,25 @@ class Projection {
       return;
     emit({date, "interest", sign * paid, 0, interest_days});
 
-    if (prepay_rate > 0 && date < maturity && balance > kBalanceTolerance) {
-      const double prepaid = balance * prepay_rate;
-      balance -= prepaid;
-      emit({date, "prepayment", sign * prepaid, 0, interest_days});
-      // Prepayment occurs before today's scheduled installment.
-      const auto left =
-          plan.installments_due.end() -
-          std::lower_bound(plan.installments_due.begin(), plan.installments_due.end(), date);
-      if (left > 0 && is_annuity)
-        annuity = annuity_payment(balance, plan.base_rate(date) * years_per_period, left);
-      if (left > 0 && !is_annuity && !plan.explicit_principal)
-        equal_part = balance / double(left);
+    if (deal.mai && deal.capitalization && deal.disc == 3 && paid != 0) {
+      balance += paid;
+      emit({date, "principal", -sign * paid, 0, interest_days});
     }
+
+  }
+
+  void prepay(Day date, double fraction) {
+    if (date >= maturity || balance <= kBalanceTolerance || fraction <= 0)
+      return;
+    const double prepaid = balance * fraction;
+    balance -= prepaid;
+    emit({date, "prepayment", sign * prepaid, 0, (date - principal_start).count()});
+    const auto &due = plan.installments_due;
+    const auto left = due.end() - std::upper_bound(due.begin(), due.end(), date);
+    if (left > 0 && is_annuity)
+      annuity = annuity_payment(balance, plan.base_rate(date) * years_per_period, left);
+    else if (left > 0 && !plan.explicit_principal)
+      equal_part = balance / double(left);
   }
 
   void pay_principal(const Event &event) {
@@ -366,6 +445,18 @@ class Projection {
     double pay;
     const bool last_scheduled = event.index + 1 >= plan.installments();
     if (date == maturity) {
+      if (deal.mai && plan.explicit_principal && deal.prin_dates[event.index] == date) {
+        const auto scheduled = deal.prin_amounts[event.index];
+        const double part = scheduled ? std::min(std::fabs(*scheduled), balance) : balance;
+        balance -= part;
+        emit({date, "principal", sign * part, 0, (date - principal_start).count()});
+        principal_start = date;
+        if (balance <= kBalanceTolerance) {
+          balance = 0;
+          emit({date, "close", 0, 0, 0});
+          return;
+        }
+      }
       pay = balance;
       type = "close";
     } else if (plan.explicit_principal) {
@@ -387,6 +478,8 @@ class Projection {
     if (std::fabs(balance) < kBalanceTolerance)
       balance = 0;
     emit({date, type, sign * pay, 0, principal_days});
+    if (deal.mai && is_annuity && date < maturity && balance == 0)
+      emit({date, "close", 0, 0, 0});
   }
 
   void reprice(Day date) {
@@ -419,6 +512,8 @@ class Projection {
       return pay_interest(date);
     case Kind::Principal:
       return pay_principal(event);
+    case Kind::Prepayment:
+      return prepay(date, prepay_rate > 0 ? prepay_rate : deal.prepayment_fractions[event.index]);
     case Kind::Repricing:
       return reprice(date);
     case Kind::Subsidy:
@@ -431,11 +526,11 @@ class Projection {
 
 public:
   Projection(const DealIn &input, const Schedule &schedule, std::atomic<int64_t> *budget,
-             const PrepaymentPolicy &policy)
+             double fraction)
       : deal(input), plan(schedule), remaining(budget), maturity(input.maturity),
         is_annuity(deal.disc == 1), sign(deal.balance < 0 ? -1.0 : 1.0),
         years_per_period(deal.reg_rule.usable() ? period_years(deal.reg_rule.period) : 1.0 / 12.0),
-        prepay_rate(period_prepayment(deal, policy)), balance(std::fabs(deal.balance)),
+        prepay_rate(fraction), balance(std::fabs(deal.balance)),
         accrued_interest(deal.accrued.value_or(0.0)), interest_start(plan.interest_anchor),
         principal_start(plan.principal_anchor), subsidy_start(plan.subsidy_anchor),
         cursor(plan.accrual_start), equal_part(balance / static_cast<double>(plan.installments())) {
@@ -449,6 +544,11 @@ public:
     const auto &events = plan.events;
     while (next < events.size()) {
       const Day date = events[next].date;
+      if (deal.mai && deal.day_conv == 1 && coupon_end < date) {
+        const auto due = std::find_if(events.begin() + next, events.end(),
+                                      [](const Event &e) { return e.kind == Kind::Interest; });
+        coupon_end = due == events.end() ? maturity : due->date;
+      }
       const auto first = flows.size();
       advance(date);
       do {
@@ -466,8 +566,14 @@ std::vector<Flow> calculate(const DealIn &deal, const Rates &rates, std::atomic<
                             std::size_t schedule_limit, const PrepaymentPolicy &prepayment) {
 
   validate_deal(deal);
+  if (rates.floating_rate_includes_index) {
+    for (const auto &[code, history] : rates.series())
+      if (!history.empty() && history.back().first > deal.report)
+        throw std::runtime_error("future fixing in market snapshot for " + code);
+  }
   if (deal.balance == 0)
     return {};
-  const Schedule schedule(deal, rates, schedule_limit);
-  return Projection(deal, schedule, remaining, prepayment).run();
+  const double fraction = period_prepayment(deal, rates, prepayment);
+  const Schedule schedule(deal, rates, schedule_limit, fraction > 0);
+  return Projection(deal, schedule, remaining, fraction).run();
 }
