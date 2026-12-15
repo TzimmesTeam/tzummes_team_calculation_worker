@@ -125,16 +125,20 @@ service::S3Config storage_config() {
           static_cast<long>(read_timeout),
           env("WORKER_FULL_READ") == "true"};
 }
-service::WriterFactory writer_factory(const service::S3Config &storage, const std::string &bucket,
-                                      bool timings, int64_t timeout, int64_t cap) {
-  if (!bucket.empty())
-    return [storage, bucket, cap, timings] {
+struct WriterSettings {
+  const service::S3Config &storage;
+  std::string bucket;
+  bool timings;
+  int64_t timeout;
+  int64_t cap;
+  std::string dsn;
+
+  std::unique_ptr<service::AttemptWriter> open() const {
+    if (!bucket.empty())
       return service::s3_writer(storage, bucket, cap / 4, timings);
-    };
-  return [dsn = required("DB_DSN"), timeout] {
     return std::make_unique<service::ResultStore>(dsn, timeout);
-  };
-}
+  }
+};
 
 } // namespace
 
@@ -172,9 +176,12 @@ int main() {
     const auto bucket = env("WORKER_RESULT_BUCKET");
     const bool native = !bucket.empty();
     const auto cap = (bytes - footer_cache) / slots;
-    service::Pipeline pipeline(source, rates,
-                               {writer_factory(storage, bucket, io_report, timeout, cap), cap, rows,
-                                discount_mode(), io_report});
+    // Settings outlive the pipeline and all joined worker threads.
+    const WriterSettings writer{storage, bucket, io_report,
+                                timeout, cap,    native ? std::string{} : required("DB_DSN")};
+    service::Pipeline pipeline(
+        source, rates,
+        {[&writer] { return writer.open(); }, cap, rows, discount_mode(), io_report});
     service::Broker broker({env("NATS_URL", "nats://nats:4222"),
                             env("NATS_STREAM", "CONTROL_PLANE"), env("NATS_PREFIX", "calc"),
                             env("NATS_CONSUMER", native ? "cashflow-s3-v1" : "cashflow-v3"),
