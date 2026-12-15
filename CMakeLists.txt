@@ -41,6 +41,7 @@ if(BUILD_WORKER_SERVICE)
     find_library(ARROW_LIBRARY NAMES arrow libarrow.so.2600 HINTS "${ARROW_ROOT}" REQUIRED)
     find_library(PARQUET_LIBRARY NAMES parquet libparquet.so.2600 HINTS "${ARROW_ROOT}" REQUIRED)
     find_package(CURL REQUIRED)
+    find_package(OpenSSL REQUIRED)
     find_package(Protobuf 3.15 REQUIRED)
     protobuf_generate_cpp(PROTO_SRC PROTO_HDR contracts/cashflow.proto)
     add_library(cashflow_wire STATIC ${PROTO_SRC} ${PROTO_HDR})
@@ -62,13 +63,14 @@ if(BUILD_WORKER_SERVICE)
         src/adapters/nats/broker.cpp
         src/adapters/nats/task_contract.cpp
         src/adapters/s3/parquet_source.cpp
+        src/adapters/s3/result_store.cpp
         src/adapters/arrow/cashflow_arrow.cpp
         src/adapters/arrow/pipeline.cpp
         src/adapters/postgres/result_store.cpp)
     target_include_directories(cashflow_adapters SYSTEM PRIVATE "${NATS_INCLUDE_DIR}")
     target_link_libraries(cashflow_adapters PUBLIC
         cashflow_application yaff_rates pv_arrow CURL::libcurl PostgreSQL::PostgreSQL
-        PRIVATE cashflow_wire "${PARQUET_LIBRARY}" "${NATS_LIBRARY}" OpenMP::OpenMP_CXX)
+        PRIVATE cashflow_wire OpenSSL::Crypto "${PARQUET_LIBRARY}" "${NATS_LIBRARY}" OpenMP::OpenMP_CXX)
     target_compile_options(cashflow_adapters PRIVATE -Wall -Wextra -Wpedantic)
     add_executable(cashflow-worker src/main.cpp)
     target_link_libraries(cashflow-worker PRIVATE cashflow_adapters)

@@ -30,6 +30,7 @@ std::vector<DealFlows> calculate_deals(const DealBatch &batch, int64_t from, int
                                        std::optional<int32_t> report_days = {},
                                        std::size_t scheduleLimit = SIZE_MAX);
 std::shared_ptr<arrow::RecordBatch> cashflow_batch(const std::vector<DealFlows> &results,
-                                                   arrow::MemoryPool *pool);
+                                                   arrow::MemoryPool *pool,
+                                                   bool payments_only = false);
 
 } // namespace service

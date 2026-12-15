@@ -6,5 +6,6 @@ std::string proto_progress(std::string_view task_id, int64_t completed);
 struct WorkerFailure {
   std::string_view code, message;
 };
-std::string proto_event(std::string_view task_id, WorkerFailure error = {});
+std::string proto_event(std::string_view task_id, WorkerFailure error = {},
+                        const std::string *manifest = nullptr);
 } // namespace service

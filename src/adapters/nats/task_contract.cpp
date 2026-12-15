@@ -72,6 +72,11 @@ Task parse_proto_task(std::string_view body, std::string_view engine_version,
     validate_revision(value);
     return value;
   };
+  const bool native = input.storage_mode() == "s3-v1";
+  if ((!native && (!input.storage_mode().empty() || !input.result_bucket().empty() ||
+                   input.scenarios_size() || !input.model_revision().empty())) ||
+      (native && (input.model_revision() != "v2.1-discount-only" || input.scenarios_size() != 7)))
+    throw InputError("unsupported storage or projection contract");
   return Task{input.run_id(),
               input.batch_id(),
               task_id,
@@ -83,7 +88,9 @@ Task parse_proto_task(std::string_view body, std::string_view engine_version,
               revision(input.curves(), 0),
               static_cast<int32_t>(input.first_row_group()),
               static_cast<int32_t>(input.row_group_count()),
-              input.deal_count()};
+              input.deal_count(),
+              native ? std::string(body) : std::string{},
+              native ? std::make_shared<std::string>() : nullptr};
 }
 
 std::string proto_progress(std::string_view id, int64_t completed) {
@@ -93,12 +100,14 @@ std::string proto_progress(std::string_view id, int64_t completed) {
   return event.SerializeAsString();
 }
 
-std::string proto_event(std::string_view id, WorkerFailure error) {
+std::string proto_event(std::string_view id, WorkerFailure error, const std::string *manifest) {
   auto [code, message] = error;
   wire::WorkerEvent event;
   event.set_task_id(std::string(id));
   if (code.empty()) {
-    event.mutable_success();
+    auto *success = event.mutable_success();
+    if (manifest && (manifest->empty() || !success->mutable_manifest()->ParseFromString(*manifest)))
+      throw std::runtime_error("missing committed manifest");
   } else {
     auto *failure = event.mutable_failure();
     if (code == "invalid_input")

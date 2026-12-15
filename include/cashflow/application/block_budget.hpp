@@ -4,9 +4,10 @@
 namespace cashflow {
 class BlockBudget {
 public:
-  BlockBudget(int64_t rows, int64_t bytes)
-      : limit_(std::min<int64_t>(128, rows)), next_(std::min<int64_t>(8, limit_)),
-        flows_(bytes / 1536) {}
+  BlockBudget(int64_t rows, int64_t bytes, bool native = false)
+      : limit_(native ? rows : std::min<int64_t>(128, rows)),
+        next_(std::min<int64_t>(native ? 512 : 8, limit_)),
+        flows_(native ? std::min<int64_t>(100000, bytes / 1536) : bytes / 1536) {}
   int64_t take(int64_t available) const { return std::min(next_, available); }
   int64_t flows() const { return flows_; }
   bool shrink(int64_t taken) {

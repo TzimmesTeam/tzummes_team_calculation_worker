@@ -291,7 +291,7 @@ public:
   }
 };
 
-double period_prepayment(const DealIn &deal, PrepaymentPolicy prepayment) {
+double period_prepayment(const DealIn &deal, const PrepaymentPolicy &prepayment) {
   const double months_per_period =
       deal.int_rule.period.months > 0
           ? deal.int_rule.period.months
@@ -431,7 +431,7 @@ class Projection {
 
 public:
   Projection(const DealIn &input, const Schedule &schedule, std::atomic<int64_t> *budget,
-             PrepaymentPolicy policy)
+             const PrepaymentPolicy &policy)
       : deal(input), plan(schedule), remaining(budget), maturity(input.maturity),
         is_annuity(deal.disc == 1), sign(deal.balance < 0 ? -1.0 : 1.0),
         years_per_period(deal.reg_rule.usable() ? period_years(deal.reg_rule.period) : 1.0 / 12.0),
@@ -463,7 +463,7 @@ public:
 };
 } // namespace
 std::vector<Flow> calculate(const DealIn &deal, const Rates &rates, std::atomic<int64_t> *remaining,
-                            std::size_t schedule_limit, PrepaymentPolicy prepayment) {
+                            std::size_t schedule_limit, const PrepaymentPolicy &prepayment) {
 
   validate_deal(deal);
   if (deal.balance == 0)

@@ -1,6 +1,7 @@
 #include "cashflow/adapters/arrow/pipeline.hpp"
 #include "cashflow/adapters/postgres/result_store.hpp"
 #include "cashflow/adapters/s3/parquet_source.hpp"
+#include "cashflow/adapters/s3/result_store.hpp"
 #include "cashflow/adapters/rates/yaff_rate_source.hpp"
 
 #include <curl/curl.h>
@@ -114,6 +115,31 @@ Rates load_rates() {
     std::cerr << "rates cache: " << cache_error << '\n';
   return rates;
 }
+service::S3Config storage_config() {
+  const auto read_timeout = numeric("WORKER_S3_TIMEOUT_MS", 30000, {1000, 300000});
+  return {s3_endpoint(),
+          env("AWS_REGION", "us-east-1"),
+          required("AWS_ACCESS_KEY_ID"),
+          required("AWS_SECRET_ACCESS_KEY"),
+          env("AWS_SESSION_TOKEN"),
+          static_cast<long>(read_timeout),
+          env("WORKER_FULL_READ") == "true"};
+}
+struct WriterSettings {
+  const service::S3Config &storage;
+  std::string bucket;
+  bool timings;
+  int64_t timeout;
+  int64_t cap;
+  std::string dsn;
+
+  std::unique_ptr<service::AttemptWriter> open() const {
+    if (!bucket.empty())
+      return service::s3_writer(storage, bucket, cap / 4, timings);
+    return std::make_unique<service::ResultStore>(dsn, timeout);
+  }
+};
+
 } // namespace
 
 int main() {
@@ -126,7 +152,6 @@ int main() {
       ~Cleanup() { curl_global_cleanup(); }
     } cleanup;
 
-    const auto endpoint = s3_endpoint();
     const auto threads = numeric("WORKER_THREADS", 4, {1, 256});
     const auto slots = numeric("WORKER_MAX_ACTIVE", std::min<int64_t>(2, threads), {1, threads});
     const auto bytes =
@@ -142,26 +167,25 @@ int main() {
     if (pin && static_cast<int64_t>(cpus.size()) < threads)
       throw std::runtime_error("WORKER_THREADS exceeds the allowed CPU set");
     const auto footer_cache = numeric("WORKER_FOOTER_CACHE_BYTES", 8LL << 20, {0, 1LL << 30});
-    const auto read_timeout = numeric("WORKER_S3_TIMEOUT_MS", 30000, {1000, 300000});
 
     const auto rates = load_rates();
     if (footer_cache >= bytes)
       throw std::runtime_error("footer cache exhausts worker memory budget");
-    service::ParquetSource source({endpoint, env("AWS_REGION", "us-east-1"),
-                                   required("AWS_ACCESS_KEY_ID"), required("AWS_SECRET_ACCESS_KEY"),
-                                   env("AWS_SESSION_TOKEN"), static_cast<long>(read_timeout),
-                                   env("WORKER_FULL_READ") == "true"},
-                                  footer_cache);
-    const auto mode = discount_mode();
-    service::Pipeline pipeline(source, rates,
-                               {[dsn = required("DB_DSN"), timeout] {
-                                  return std::make_unique<service::ResultStore>(dsn, timeout);
-                                },
-                                (bytes - footer_cache) / slots, rows, mode, io_report});
+    const auto storage = storage_config();
+    service::ParquetSource source(storage, footer_cache);
+    const auto bucket = env("WORKER_RESULT_BUCKET");
+    const bool native = !bucket.empty();
+    const auto cap = (bytes - footer_cache) / slots;
+    // Settings outlive the pipeline and all joined worker threads.
+    const WriterSettings writer{storage, bucket, io_report,
+                                timeout, cap,    native ? std::string{} : required("DB_DSN")};
+    service::Pipeline pipeline(
+        source, rates,
+        {[&writer] { return writer.open(); }, cap, rows, discount_mode(), io_report});
     service::Broker broker({env("NATS_URL", "nats://nats:4222"),
                             env("NATS_STREAM", "CONTROL_PLANE"), env("NATS_PREFIX", "calc"),
-                            env("NATS_CONSUMER", "cashflow-v3"), ack_wait,
-                            env("WORKER_TEST_DROP_ACK") == "true"});
+                            env("NATS_CONSUMER", native ? "cashflow-s3-v1" : "cashflow-v3"),
+                            ack_wait, env("WORKER_TEST_DROP_ACK") == "true", native});
 
     std::atomic<bool> failed{false};
     std::vector<std::jthread> workers;

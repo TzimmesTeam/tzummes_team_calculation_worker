@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -38,6 +39,8 @@ struct Task {
   int32_t first_row_group;
   int32_t row_group_count;
   int64_t deal_count;
+  std::string wire_input;
+  std::shared_ptr<std::string> manifest;
 };
 
 } // namespace service
