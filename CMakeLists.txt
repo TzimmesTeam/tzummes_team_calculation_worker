@@ -84,3 +84,17 @@ if(BUILD_WORKER_SERVICE)
         gtest_discover_tests(native_worker_tests)
     endif()
 endif()
+
+# Keep the instrumented build separate from the production domain library.
+option(BUILD_DEAL_TRACER "Configure standalone single-deal replay with Arrow" OFF)
+if(BUILD_WORKER_SERVICE OR BUILD_DEAL_TRACER)
+    find_path(ARROW_INCLUDE_DIR arrow/api.h HINTS "${ARROW_ROOT}/include" REQUIRED)
+    find_library(ARROW_LIBRARY NAMES arrow libarrow.so.2600 HINTS "${ARROW_ROOT}" REQUIRED)
+    add_executable(deal-trace EXCLUDE_FROM_ALL tools/deal_trace.cpp
+        src/domain/calc.cpp src/domain/calendar.cpp src/domain/prepayment.cpp src/domain/rates.cpp
+        src/adapters/arrow/cashflow_arrow.cpp)
+    target_compile_definitions(deal-trace PRIVATE CASHFLOW_TRACE)
+    target_include_directories(deal-trace PRIVATE include)
+    target_include_directories(deal-trace SYSTEM PRIVATE "${ARROW_INCLUDE_DIR}")
+    target_link_libraries(deal-trace PRIVATE "${ARROW_LIBRARY}")
+endif()

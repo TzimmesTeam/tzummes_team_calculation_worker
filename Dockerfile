@@ -9,6 +9,7 @@ COPY tzummes_team_calculation_worker/CMakeLists.txt tzummes_team_calculation_wor
 COPY tzummes_team_calculation_worker/cmake tzummes_team_calculation_worker/cmake/
 COPY tzummes_team_calculation_worker/contracts tzummes_team_calculation_worker/contracts/
 COPY tzummes_team_calculation_worker/tools/rates_to_yaff.cpp tzummes_team_calculation_worker/tools/
+COPY tzummes_team_calculation_worker/tools/deal_trace.cpp tzummes_team_calculation_worker/tools/
 COPY tzummes_team_calculation_worker/include tzummes_team_calculation_worker/include/
 COPY tzummes_team_pv_worker/CMakeLists.txt tzummes_team_pv_worker/
 COPY tzummes_team_pv_worker/include tzummes_team_pv_worker/include/
