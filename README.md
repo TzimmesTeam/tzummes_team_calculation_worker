@@ -29,7 +29,9 @@ Dockerfile собирается из общего корня, где наход�
 | `WORKER_MEMORY_BYTES`, `WORKER_BATCH_ROWS`, `WORKER_FOOTER_CACHE_BYTES` | Бюджет задач, размер декодируемого Arrow-пакета и отдельный лимит кеша footer. По умолчанию 256 МиБ, 64 строки и 8 МиБ |
 | `WORKER_ACK_WAIT_MS`, `WORKER_DB_TIMEOUT_MS`, `WORKER_S3_TIMEOUT_MS` | Дедлайн JetStream ACK, таймаут команды PostgreSQL и таймаут S3. По умолчанию 60, 300 и 30 секунд |
 | `WORKER_ENGINE_VERSION` | Версия, которую поддерживает воркер. По умолчанию `v2.1` |
-| `RATES_FILE`, `RATES_YAFF_FILE` | JSON-источник и локальный YaFF-кеш. Образ содержит `/app/rates.json` и `/app/rates.yaff`. Переопределение JSON-файла применяет свой кеш, только если его путь задан явно |
+| `RATES_FILE`, `RATES_YAFF_FILE` | Обязательный JSON с историей индикаторов в долях единицы. Необязательный кеш YaFF должен соответствовать тому же снимку. |
+| `FLOAT_RATE_FORMAT` | `spread` по умолчанию. В режиме `all_in` спред равен interest_rate минус base_indicator_rate. История ограничена отчётной датой. |
+| `PREPAYMENT_FILE` | JSON с revision и месячными долями от 0 до 1 в monthly_rates или mai_account_rates. Явный prepayment_schedule работает и без файла. |
 | `WORKER_BASELINE_IO` | При `true` печатает счётчики S3 и тайминги стадий |
 | `WORKER_FULL_READ` | При `true` читает вход целиком для сравнения с диапазонным чтением |
 | `WORKER_PV_MODE` | `auto`, `scalar` или `simd`. Принудительный SIMD требует поддержки CPU |
@@ -42,7 +44,7 @@ Dockerfile собирается из общего корня, где наход�
 
 | Слой | Ответственность |
 |---|---|
-| [domain](include/cashflow/domain) | Договор, расчёт потоков, календарь и ставки. Политику досрочного погашения можно передать в `calculate`. Значения по умолчанию сохранены для сопоставимости. |
+| [domain](include/cashflow/domain) | Договор, расчёт потоков, календарь и ставки. Политику досрочного погашения можно передать в `calculate`. По умолчанию расчёт договорный, без досрочного погашения. |
 | [application](include/cashflow/application) | Модель задачи, ограничение блока, остановка, прогресс и повтор вычисления. [process_batch](src/application/process_batch.cpp) принимает операции через функции. Ошибка записи прерывает попытку. |
 | [adapters](src/adapters) | JetStream передаёт задачу через `ExecuteTask`. Конвейер Arrow получает [источник снимков и фабрику записи](include/cashflow/adapters/arrow/ports.hpp). Реализации работают с Parquet в S3 и PostgreSQL. |
 | [main.cpp](src/main.cpp) | Читает конфигурацию, связывает зависимости, запускает рабочие потоки, обрабатывает остановку. |

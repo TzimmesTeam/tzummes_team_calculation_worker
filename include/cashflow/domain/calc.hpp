@@ -57,12 +57,17 @@ struct DealIn {
   std::optional<double> cap, floor;
   Period lag;
   SubsidyIn sub;
+  bool mai = false, capitalization = false;
+  std::optional<double> current_rate, current_base, coeff;
+  std::vector<Day> prepayment_dates;
+  std::vector<double> prepayment_fractions;
+  std::string mai_account;
   std::string behavior; // behavior_model_cd
 };
 
 struct Flow {
   Day date;
-  std::string type; // interest, principal, close, repricing, subsidy
+  std::string type; // interest, principal, prepayment, close, repricing, subsidy
   double amount = 0;
   double balance_after = 0;
   long long days = 0; // дней от начала периода
@@ -75,4 +80,4 @@ struct FlowLimitExceeded : std::runtime_error {
 std::vector<Flow> calculate(const DealIn &deal, const Rates &rates,
                             std::atomic<int64_t> *remaining = nullptr,
                             std::size_t schedule_limit = SIZE_MAX,
-                            const PrepaymentPolicy &prepayment = monthly_prepayment_rate);
+                            const PrepaymentPolicy &prepayment = {});

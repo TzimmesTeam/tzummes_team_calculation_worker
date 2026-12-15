@@ -1,3 +1,6 @@
+#include "cashflow/adapters/rates/json.hpp"
+#include <fstream>
+#include <sstream>
 #include "cashflow/adapters/arrow/pipeline.hpp"
 #include "cashflow/adapters/postgres/result_store.hpp"
 #include "cashflow/adapters/s3/parquet_source.hpp"
@@ -10,6 +13,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 
 #include <csignal>
 #include <cstdlib>
@@ -105,14 +109,46 @@ pv::DiscountMode discount_mode() {
     throw std::runtime_error("invalid or unsupported WORKER_PV_MODE");
   return mode;
 }
+void load_model_rates(const Json &config, const char *name, std::map<std::string, double> &out) {
+  auto it = config.fields.find(name);
+  if (it == config.fields.end())
+    return;
+  if (it->second.kind != Json::Object)
+    throw std::runtime_error("expected prepayment rate map");
+  for (const auto &[model, value] : it->second.fields) {
+    if (model.empty() || value.kind != Json::Number || !std::isfinite(value.number) ||
+        value.number < 0 || value.number > 1)
+      throw std::runtime_error("invalid prepayment rate");
+    out.emplace(model, value.number);
+  }
+}
 Rates load_rates() {
-  const auto json_override = env("RATES_FILE");
-  const auto rates_json = json_override.empty() ? "/app/rates.json" : json_override;
-  const auto rates_cache = env("RATES_YAFF_FILE", json_override.empty() ? "/app/rates.yaff" : "");
+  const auto rates_json = required("RATES_FILE");
+  const auto rates_cache = env("RATES_YAFF_FILE");
   std::string cache_error;
   Rates rates = service::LoadWorkerRates(rates_json, rates_cache, &cache_error);
+  if (rates.series().empty() || rates.series().contains(""))
+    throw std::runtime_error("missing or unnamed market rates");
   if (!cache_error.empty())
     std::cerr << "rates cache: " << cache_error << '\n';
+  const auto format = env("FLOAT_RATE_FORMAT", "spread");
+  if (format != "spread" && format != "all_in")
+    throw std::runtime_error("FLOAT_RATE_FORMAT must be spread or all_in");
+  rates.floating_rate_includes_index = format == "all_in";
+  if (const auto path = env("PREPAYMENT_FILE"); !path.empty()) {
+    std::ifstream input(path);
+    std::ostringstream data;
+    data << input.rdbuf();
+    if (!input || !data)
+      throw std::runtime_error("cannot read PREPAYMENT_FILE");
+    const auto config = parse_json(data.str());
+    rates.prepayment.revision = config.fields.at("revision").text;
+    load_model_rates(config, "monthly_rates", rates.prepayment.monthly_rates);
+    load_model_rates(config, "mai_account_rates", rates.prepayment.mai_account_rates);
+    if (rates.prepayment.revision.empty() ||
+        (rates.prepayment.monthly_rates.empty() && rates.prepayment.mai_account_rates.empty()))
+      throw std::runtime_error("missing prepayment revision or rates");
+  }
   return rates;
 }
 service::S3Config storage_config() {

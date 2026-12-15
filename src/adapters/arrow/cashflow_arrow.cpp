@@ -59,7 +59,15 @@ enum Field : unsigned char {
   SubsidyCap,
   SubsidyFloor,
   SubsidyLag,
-  Behavior
+  Behavior,
+  MaiProfile,
+  CurrentRate,
+  CurrentBase,
+  IndexCoeff,
+  Capitalization,
+  MaiAccount,
+  PrepaymentDates,
+  PrepaymentFractions
 };
 
 struct FieldSpec {
@@ -116,8 +124,16 @@ constexpr FieldSpec specs[] = {
     {"sub_floor_limit_interest_rate", DOUBLE},
     {"sub_indicator_lag_cd", INT32},
     {"behavior_model_cd", STRING},
+    {"mai_profile", INT32},
+    {"current_period_interest_rate", DOUBLE},
+    {"current_period_base_indicator_rate", DOUBLE},
+    {"coeff_index", DOUBLE},
+    {"capitalization_flg", INT32},
+    {"mai_account_cd", STRING},
+    {"prepayment_dates", LIST, INT64},
+    {"prepayment_fractions", LIST, DOUBLE},
 };
-static_assert(std::size(specs) == Behavior + 1);
+static_assert(std::size(specs) == PrepaymentFractions + 1);
 
 bool required_column(size_t field) {
   switch (field) {
@@ -253,17 +269,30 @@ DealBatch::DealBatch(std::shared_ptr<arrow::RecordBatch> batch) : batch_(std::mo
 int64_t DealBatch::id(int64_t row) const {
   return require(value<arrow::Int64Array>(columns_[DealId], row), DealId);
 }
-DealIn DealBatch::deal(int64_t row, std::size_t dateLimit) const {
-  for (auto field :
-       {InterestDates, PrincipalDates, RepricingDates, RepricingRateDates, FixedRateDates}) {
-    if (!columns_[field] || columns_[field]->IsNull(row))
+namespace {
+void check_schedules(const std::vector<const arrow::Array *> &columns, int64_t row,
+                     size_t dateLimit) {
+  for (auto field : {PrepaymentDates, InterestDates, PrincipalDates, RepricingDates,
+                     RepricingRateDates, FixedRateDates}) {
+    if (!columns[field] || columns[field]->IsNull(row))
       continue;
     const auto n = static_cast<size_t>(
-        static_cast<const arrow::ListArray *>(columns_[field])->value_length(row));
+        static_cast<const arrow::ListArray *>(columns[field])->value_length(row));
     if (n > dateLimit)
       throw FlowLimitExceeded("input dates exceed scratch budget");
     dateLimit -= n;
   }
+
+  auto length = [&](Field field) -> int64_t {
+    const auto *list = static_cast<const arrow::ListArray *>(columns[field]);
+    return list && !list->IsNull(row) ? list->value_length(row) : 0;
+  };
+  if (length(PrepaymentDates) != length(PrepaymentFractions))
+    throw InputError("prepayment dates and fractions must match");
+}
+} // namespace
+DealIn DealBatch::deal(int64_t row, std::size_t dateLimit) const {
+  check_schedules(columns_, row, dateLimit);
   auto number = [this, row](Field field) { return value<arrow::Int32Array>(columns_[field], row); };
   auto real = [this, row](Field field) { return value<arrow::DoubleArray>(columns_[field], row); };
   auto date = [this, row](Field field) -> std::optional<Day> {
@@ -305,6 +334,9 @@ DealIn DealBatch::deal(int64_t row, std::size_t dateLimit) const {
   d.prin_dates = dates(PrincipalDates);
   d.prin_amounts = read_list<arrow::DoubleArray>(columns_[PrincipalAmounts], row,
                                                  [](double v) { return std::optional<double>{v}; });
+  d.prepayment_dates = dates(PrepaymentDates);
+  d.prepayment_fractions =
+      read_list<arrow::DoubleArray>(columns_[PrepaymentFractions], row, std::identity{});
   d.rep_dates = dates(RepricingDates);
   d.rs_dates = dates(RepricingRateDates);
   d.rs_rates = read_list<arrow::DoubleArray>(columns_[RepricingRates], row, std::identity{});
@@ -316,6 +348,14 @@ DealIn DealBatch::deal(int64_t row, std::size_t dateLimit) const {
   d.floor = real(Floor);
   d.lag = period(Lag);
   d.behavior = text(Behavior);
+  d.mai = number(MaiProfile).value_or(0) == 1;
+  if (d.mai) {
+    d.current_rate = real(CurrentRate);
+    d.current_base = real(CurrentBase);
+    d.mai_account = text(MaiAccount);
+    d.coeff = real(IndexCoeff);
+    d.capitalization = number(Capitalization).value_or(0) == 1;
+  }
   if (auto type = number(SubsidyType)) {
     d.sub.present = true;
     d.sub.rate_type = *type;
@@ -336,7 +376,9 @@ DealFlows calculate_one(const DealIn &deal, const Rates &rates, std::atomic<int6
                         std::size_t dateLimit, std::optional<int32_t> report_days) {
   if (report_days && deal.report.time_since_epoch().count() != *report_days)
     throw InputError("report_dttm mismatch for deal " + std::to_string(deal.id));
-  auto flows = calculate(deal, rates, &remaining, dateLimit);
+  auto flows = rates.prepayment.monthly_rates.empty() || deal.behavior.empty()
+                   ? calculate(deal, rates, &remaining, dateLimit)
+                   : calculate(deal, rates, &remaining, dateLimit, std::cref(rates.prepayment));
   if (flows.empty())
     throw InputError("no flows produced for deal " + std::to_string(deal.id));
   return {deal.id, std::move(flows)};

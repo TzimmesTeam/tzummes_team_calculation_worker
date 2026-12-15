@@ -1,5 +1,6 @@
 #include "cashflow/adapters/rates/file_rate_source.hpp"
 
+#include <cmath>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -36,7 +37,7 @@ Rates JsonFileRateSource::load() {
   buf << in.rdbuf();
 
   Json root = parse_json(buf.str());
-  if (root.kind != Json::Object)
+  if (root.kind != Json::Object || root.fields.empty())
     throw std::runtime_error("");
 
   Rates rates;
@@ -48,6 +49,8 @@ Rates JsonFileRateSource::load() {
       auto value = item.fields.find("value");
       if (from == item.fields.end() || value == item.fields.end())
         throw std::runtime_error("");
+      if (value->second.kind != Json::Number || !std::isfinite(value->second.number))
+        throw std::runtime_error("invalid rate for " + code);
       rates.add(code, parse_day(from->second.text), value->second.number);
     }
   }

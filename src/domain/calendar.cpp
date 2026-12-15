@@ -82,16 +82,19 @@ std::optional<Day> last_on_or_before(const std::vector<Day> &v, Day d) {
     return {};
   return *std::prev(it);
 }
-double accrue(const std::vector<Step> &steps, int convention, double balance, Day from, Day to) {
+double accrue(const std::vector<Step> &steps, int convention, double balance, Day from, Day to,
+              bool include_end, std::optional<Day> coupon_end) {
   auto next = std::upper_bound(steps.begin(), steps.end(), from,
                                [](Day d, const Step &step) { return d < step.from; });
+  // MAI accrues (from, to]. Keep rate reset dates unchanged.
+  const days shift{include_end && convention == 2 ? 1 : 0};
   double sum = 0;
   while (from < to) {
     Day end = next == steps.end() ? to : std::min(next->from, to);
-    const auto year = year_month_day{from}.year();
+    const auto year = year_month_day{from + shift}.year();
     if (convention == 2)
-      end = std::min(end, Day{(year + years{1}) / January / 1});
-    const auto basis = convention == 1 ? year_month_day{end}.year() : year;
+      end = std::min(end, Day{(year + years{1}) / January / 1} - shift);
+    const auto basis = convention == 1 ? year_month_day{coupon_end.value_or(end)}.year() : year;
     const auto denominator = convention != 3 && basis.is_leap() ? 366. : 365.;
     const auto rate = next == steps.begin() ? steps.front().rate : std::prev(next)->rate;
     sum += balance * rate * double((end - from).count()) / denominator;
