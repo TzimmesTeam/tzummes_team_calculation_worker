@@ -269,17 +269,30 @@ DealBatch::DealBatch(std::shared_ptr<arrow::RecordBatch> batch) : batch_(std::mo
 int64_t DealBatch::id(int64_t row) const {
   return require(value<arrow::Int64Array>(columns_[DealId], row), DealId);
 }
-DealIn DealBatch::deal(int64_t row, std::size_t dateLimit) const {
+namespace {
+void check_schedules(const std::vector<const arrow::Array *> &columns, int64_t row,
+                     size_t dateLimit) {
   for (auto field : {PrepaymentDates, InterestDates, PrincipalDates, RepricingDates,
                      RepricingRateDates, FixedRateDates}) {
-    if (!columns_[field] || columns_[field]->IsNull(row))
+    if (!columns[field] || columns[field]->IsNull(row))
       continue;
     const auto n = static_cast<size_t>(
-        static_cast<const arrow::ListArray *>(columns_[field])->value_length(row));
+        static_cast<const arrow::ListArray *>(columns[field])->value_length(row));
     if (n > dateLimit)
       throw FlowLimitExceeded("input dates exceed scratch budget");
     dateLimit -= n;
   }
+
+  auto length = [&](Field field) -> int64_t {
+    const auto *list = static_cast<const arrow::ListArray *>(columns[field]);
+    return list && !list->IsNull(row) ? list->value_length(row) : 0;
+  };
+  if (length(PrepaymentDates) != length(PrepaymentFractions))
+    throw InputError("prepayment dates and fractions must match");
+}
+} // namespace
+DealIn DealBatch::deal(int64_t row, std::size_t dateLimit) const {
+  check_schedules(columns_, row, dateLimit);
   auto number = [this, row](Field field) { return value<arrow::Int32Array>(columns_[field], row); };
   auto real = [this, row](Field field) { return value<arrow::DoubleArray>(columns_[field], row); };
   auto date = [this, row](Field field) -> std::optional<Day> {
@@ -322,9 +335,6 @@ DealIn DealBatch::deal(int64_t row, std::size_t dateLimit) const {
   d.prin_amounts = read_list<arrow::DoubleArray>(columns_[PrincipalAmounts], row,
                                                  [](double v) { return std::optional<double>{v}; });
   d.prepayment_dates = dates(PrepaymentDates);
-  if (const auto *a = static_cast<const arrow::ListArray *>(columns_[PrepaymentFractions]);
-      a && !a->IsNull(row) && size_t(a->value_length(row)) != d.prepayment_dates.size())
-    throw InputError("prepayment dates and fractions must match");
   d.prepayment_fractions =
       read_list<arrow::DoubleArray>(columns_[PrepaymentFractions], row, std::identity{});
   d.rep_dates = dates(RepricingDates);

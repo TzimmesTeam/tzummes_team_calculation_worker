@@ -42,7 +42,7 @@ Rates JsonFileRateSource::load() {
 
   Rates rates;
   for (const auto &[code, arr] : root.fields) {
-    if (code.empty() || arr.kind != Json::Array || arr.items.empty())
+    if (arr.kind != Json::Array)
       throw std::runtime_error("");
     for (const Json &item : arr.items) {
       auto from = item.fields.find("from");

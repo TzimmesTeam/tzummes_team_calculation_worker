@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 
 #include <csignal>
 #include <cstdlib>
@@ -108,11 +109,26 @@ pv::DiscountMode discount_mode() {
     throw std::runtime_error("invalid or unsupported WORKER_PV_MODE");
   return mode;
 }
+void load_model_rates(const Json &config, const char *name, std::map<std::string, double> &out) {
+  auto it = config.fields.find(name);
+  if (it == config.fields.end())
+    return;
+  if (it->second.kind != Json::Object)
+    throw std::runtime_error("expected prepayment rate map");
+  for (const auto &[model, value] : it->second.fields) {
+    if (model.empty() || value.kind != Json::Number || !std::isfinite(value.number) ||
+        value.number < 0 || value.number > 1)
+      throw std::runtime_error("invalid prepayment rate");
+    out.emplace(model, value.number);
+  }
+}
 Rates load_rates() {
   const auto rates_json = required("RATES_FILE");
   const auto rates_cache = env("RATES_YAFF_FILE");
   std::string cache_error;
   Rates rates = service::LoadWorkerRates(rates_json, rates_cache, &cache_error);
+  if (rates.series().empty() || rates.series().contains(""))
+    throw std::runtime_error("missing or unnamed market rates");
   if (!cache_error.empty())
     std::cerr << "rates cache: " << cache_error << '\n';
   const auto format = env("FLOAT_RATE_FORMAT", "spread");
@@ -127,21 +143,8 @@ Rates load_rates() {
       throw std::runtime_error("cannot read PREPAYMENT_FILE");
     const auto config = parse_json(data.str());
     rates.prepayment.revision = config.fields.at("revision").text;
-    auto load = [&](const char *name, auto &out) {
-      auto it = config.fields.find(name);
-      if (it == config.fields.end())
-        return;
-      if (it->second.kind != Json::Object)
-        throw std::runtime_error("expected prepayment rate map");
-      for (const auto &[model, value] : it->second.fields) {
-        if (model.empty() || value.kind != Json::Number ||
-            !(value.number >= 0 && value.number <= 1))
-          throw std::runtime_error("invalid prepayment rate");
-        out.emplace(model, value.number);
-      }
-    };
-    load("monthly_rates", rates.prepayment.monthly_rates);
-    load("mai_account_rates", rates.prepayment.mai_account_rates);
+    load_model_rates(config, "monthly_rates", rates.prepayment.monthly_rates);
+    load_model_rates(config, "mai_account_rates", rates.prepayment.mai_account_rates);
     if (rates.prepayment.revision.empty() ||
         (rates.prepayment.monthly_rates.empty() && rates.prepayment.mai_account_rates.empty()))
       throw std::runtime_error("missing prepayment revision or rates");

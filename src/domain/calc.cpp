@@ -76,7 +76,8 @@ void validate_deal(const DealIn &deal) {
   for (size_t i = 0; i < deal.prepayment_dates.size(); ++i) {
     const auto fraction = deal.prepayment_fractions[i];
     const auto date = deal.prepayment_dates[i];
-    if (!(fraction > 0 && fraction <= 1) || date <= previous || date >= maturity)
+    if (!std::isfinite(fraction) || fraction <= 0 || fraction > 1 || date <= previous ||
+        date >= maturity)
       throw std::invalid_argument("invalid prepayment date or fraction");
     previous = date;
   }
@@ -218,6 +219,15 @@ class Schedule {
         events.push_back({date, Kind::Subsidy, 0});
   }
 
+  void build_prepayments(const Dates &interest_dates, bool periodic) {
+    if (periodic)
+      for (Day date : interest_dates)
+        if (date > start && date < maturity)
+          events.push_back({date, Kind::Prepayment, 0});
+    for (size_t i = 0; i < deal.prepayment_dates.size(); ++i)
+      events.push_back({deal.prepayment_dates[i], Kind::Prepayment, i});
+  }
+
   void build_principal() {
     Day last = start;
     if (explicit_principal) {
@@ -287,12 +297,7 @@ public:
     if (deal.mai && deal.sub.present)
       accrual_start = std::min(accrual_start, subsidy_anchor);
     build_principal();
-    if (periodic)
-      for (Day date : interest_dates)
-        if (date > start && date < maturity)
-          events.push_back({date, Kind::Prepayment, 0});
-    for (size_t i = 0; i < deal.prepayment_dates.size(); ++i)
-      events.push_back({deal.prepayment_dates[i], Kind::Prepayment, i});
+    build_prepayments(interest_dates, periodic);
     std::stable_sort(events.begin(), events.end(), [](const Event &a, const Event &b) {
       return a.date != b.date ? a.date < b.date : a.kind < b.kind;
     });
@@ -367,7 +372,7 @@ double period_prepayment(const DealIn &deal, const Rates &rates,
     smm_month = it->second;
   } else
     return 0;
-  if (!(smm_month >= 0 && smm_month <= 1))
+  if (!std::isfinite(smm_month) || smm_month < 0 || smm_month > 1)
     throw std::invalid_argument("invalid monthly prepayment rate");
   const double months_per_period =
       deal.int_rule.period.months > 0
@@ -449,24 +454,30 @@ class Projection {
       equal_part = balance / double(left);
   }
 
+  bool settle_explicit_maturity(const Event &event) {
+    const Day date = event.date;
+    if (deal.mai && plan.explicit_principal && deal.prin_dates[event.index] == date) {
+      const auto scheduled = deal.prin_amounts[event.index];
+      const double part = scheduled ? std::min(std::fabs(*scheduled), balance) : balance;
+      balance -= part;
+      emit({date, "principal", sign * part, 0, (date - principal_start).count()});
+      principal_start = date;
+      if (balance <= kBalanceTolerance) {
+        balance = 0;
+        emit({date, "close", 0, 0, 0});
+        return true;
+      }
+    }
+    return false;
+  }
   void pay_principal(const Event &event) {
     const Day date = event.date;
     std::string type = "principal";
     double pay;
     const bool last_scheduled = event.index + 1 >= plan.installments();
     if (date == maturity) {
-      if (deal.mai && plan.explicit_principal && deal.prin_dates[event.index] == date) {
-        const auto scheduled = deal.prin_amounts[event.index];
-        const double part = scheduled ? std::min(std::fabs(*scheduled), balance) : balance;
-        balance -= part;
-        emit({date, "principal", sign * part, 0, (date - principal_start).count()});
-        principal_start = date;
-        if (balance <= kBalanceTolerance) {
-          balance = 0;
-          emit({date, "close", 0, 0, 0});
-          return;
-        }
-      }
+      if (settle_explicit_maturity(event))
+        return;
       pay = balance;
       type = "close";
     } else if (plan.explicit_principal) {
@@ -555,8 +566,9 @@ public:
     while (next < events.size()) {
       const Day date = events[next].date;
       if (deal.mai && deal.day_conv == 1 && coupon_end < date) {
-        const auto due = std::find_if(events.begin() + next, events.end(),
-                                      [](const Event &e) { return e.kind == Kind::Interest; });
+        const auto due =
+            std::find_if(events.begin() + static_cast<std::ptrdiff_t>(next), events.end(),
+                         [](const Event &e) { return e.kind == Kind::Interest; });
         coupon_end = due == events.end() ? maturity : due->date;
       }
       const auto first = flows.size();
