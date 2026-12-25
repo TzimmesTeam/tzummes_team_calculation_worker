@@ -5,15 +5,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir --no-deps pyarrow==26.0.1
 WORKDIR /src
-COPY tzummes_team_calculation_worker/CMakeLists.txt tzummes_team_calculation_worker/
-COPY tzummes_team_calculation_worker/cmake tzummes_team_calculation_worker/cmake/
-COPY tzummes_team_calculation_worker/contracts tzummes_team_calculation_worker/contracts/
-COPY tzummes_team_calculation_worker/tools/rates.json tzummes_team_calculation_worker/tools/rates_to_yaff.cpp tzummes_team_calculation_worker/tools/
-COPY tzummes_team_calculation_worker/include tzummes_team_calculation_worker/include/
-COPY tzummes_team_pv_worker/CMakeLists.txt tzummes_team_pv_worker/
-COPY tzummes_team_pv_worker/include tzummes_team_pv_worker/include/
-COPY tzummes_team_calculation_worker/src tzummes_team_calculation_worker/src/
-COPY tzummes_team_pv_worker/src tzummes_team_pv_worker/src/
+COPY CMakeLists.txt tzummes_team_calculation_worker/
+COPY cmake tzummes_team_calculation_worker/cmake/
+COPY contracts tzummes_team_calculation_worker/contracts/
+COPY tools/rates.json tools/rates_to_yaff.cpp tzummes_team_calculation_worker/tools/
+COPY include tzummes_team_calculation_worker/include/
+COPY pv tzummes_team_calculation_worker/pv/
+COPY src tzummes_team_calculation_worker/src/
 RUN cmake -S tzummes_team_calculation_worker -B /build -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_TESTING=OFF -DBUILD_WORKER_SERVICE=ON \
     -DARROW_ROOT="$(python -c 'from pathlib import Path; import pyarrow; print(Path(pyarrow.__file__).parent)')" \
@@ -29,7 +27,7 @@ COPY --from=build /usr/local/lib/python3.13/site-packages/pyarrow/libarrow.so.* 
 COPY --from=build /usr/local/lib/python3.13/site-packages/pyarrow/libparquet.so.* /usr/local/lib/
 RUN ldconfig
 COPY --from=build /build/cashflow-worker /build/rates.yaff /app/
-COPY tzummes_team_calculation_worker/tools/rates.json /app/
+COPY tools/rates.json /app/
 USER 65532:65532
-ENV OMP_DYNAMIC=false
+ENV OMP_DYNAMIC=false WORKER_THREADS=2
 ENTRYPOINT ["/app/cashflow-worker"]

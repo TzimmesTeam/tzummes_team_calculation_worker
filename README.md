@@ -66,7 +66,7 @@ arrow=$(python -c 'from pathlib import Path; import pyarrow; print(Path(pyarrow.
 cmake -S . -B build-service -DCMAKE_BUILD_TYPE=Release -DBUILD_WORKER_SERVICE=ON -DARROW_ROOT="$arrow"
 cmake --build build-service --parallel 2
 ctest --test-dir build-service --output-on-failure --no-tests=error
-docker build -f Dockerfile ..
+docker build -t cashflow-worker .
 ```
 
 Путь к PV задаётся через `PV_SOURCE_DIR`. Исполняемый файл — `build-service/cashflow-worker`. Конфигурация Compose находится в Infrastructure.
